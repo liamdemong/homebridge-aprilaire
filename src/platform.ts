@@ -1,150 +1,244 @@
 import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
 
-import { ExamplePlatformAccessory } from './platformAccessory.js';
+import { CognitoAuth } from './aprilaire/auth.js';
+import { AprilAireClient } from './aprilaire/client.js';
+import { AprilAireAuthError, errorMessage } from './aprilaire/errors.js';
+import type { DeviceInfo, DeviceRef } from './aprilaire/types.js';
+import { AprilAireDehumidifierAccessory, type DehumidifierContext, type DehumidifierSnapshot } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
-// This is only required when using Custom Services and Characteristics not support by HomeKit
-import { EveHomeKitTypes } from 'homebridge-lib/EveHomeKitTypes';
+const DEFAULT_POLL_INTERVAL_S = 30;
+const MIN_POLL_INTERVAL_S = 15;
+const MAX_POLL_INTERVAL_S = 3600;
+const RETRY_DISCOVERY_MS = 60_000;
+const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
+
+export interface AprilAireConfig extends PlatformConfig {
+  username?: string;
+  password?: string;
+  pollInterval?: number;
+}
+
+export type PlatformClient = Pick<
+  AprilAireClient,
+  'getHierarchy' | 'getDeviceInfo' | 'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'
+>;
 
 /**
- * HomebridgePlatform
- * This class is the main constructor for your plugin, this is where you should
- * parse the user config and discover/register accessories with Homebridge.
+ * Signs in to the AprilAire Healthy Air cloud, registers every dehumidifier on the account,
+ * and polls each one on a fixed interval.
  */
-export class ExampleHomebridgePlatform implements DynamicPlatformPlugin {
+export class AprilAirePlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
-  // this is used to track restored cached accessories
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  public readonly discoveredCacheUUIDs: string[] = [];
+  public readonly pollIntervalMs: number;
+  /** HomeKit reports "No Response" once the last successful poll is older than this. */
+  public readonly staleAfterMs: number;
 
-  // This is only required when using Custom Services and Characteristics not support by HomeKit
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public readonly CustomServices: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  public readonly CustomCharacteristics: any;
+  private readonly handlers = new Map<string, AprilAireDehumidifierAccessory>();
+  private readonly client?: PlatformClient;
+  private pollTimer?: NodeJS.Timeout;
+  private discoveryTimer?: NodeJS.Timeout;
+  private discovering = false;
+  private polling = false;
+  private stopped = false;
 
   constructor(
     public readonly log: Logging,
-    public readonly config: PlatformConfig,
+    public readonly config: AprilAireConfig,
     public readonly api: API,
+    client?: PlatformClient,
   ) {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
-    // This is only required when using Custom Services and Characteristics not support by HomeKit
-    this.CustomServices = new EveHomeKitTypes(this.api).Services;
-    this.CustomCharacteristics = new EveHomeKitTypes(this.api).Characteristics;
+    const pollInterval = Number(config.pollInterval ?? DEFAULT_POLL_INTERVAL_S);
+    const pollIntervalS = Number.isFinite(pollInterval)
+      ? Math.min(MAX_POLL_INTERVAL_S, Math.max(MIN_POLL_INTERVAL_S, Math.round(pollInterval)))
+      : DEFAULT_POLL_INTERVAL_S;
+    this.pollIntervalMs = pollIntervalS * 1000;
+    this.staleAfterMs = Math.max(3 * this.pollIntervalMs, 5 * 60_000);
 
-    this.log.debug('Finished initializing platform:', this.config.name);
+    if (client) {
+      this.client = client;
+    } else if (config.username && config.password) {
+      this.client = new AprilAireClient(new CognitoAuth(config.username, config.password, log));
+    } else {
+      this.log.error('Set your AprilAire Healthy Air email and password in the plugin settings, then restart Homebridge.');
+      return;
+    }
 
-    // When this event is fired it means Homebridge has restored all cached accessories from disk.
-    // Dynamic Platform plugins should only register new accessories after this event was fired,
-    // in order to ensure they weren't added to homebridge already. This event can also be used
-    // to start discovery of new accessories.
     this.api.on('didFinishLaunching', () => {
-      log.debug('Executed didFinishLaunching callback');
-      // run the method to discover / register your devices as accessories
-      this.discoverDevices();
+      void this.discoverDevices();
     });
+    this.api.on('shutdown', () => this.stop());
   }
 
-  /**
-   * This function is invoked when homebridge restores cached accessories from disk at startup.
-   * It should be used to set up event handlers for characteristics and update respective values.
-   */
   configureAccessory(accessory: PlatformAccessory) {
-    this.log.info('Loading accessory from cache:', accessory.displayName);
-
-    // add the restored accessory to the accessories cache, so we can track if it has already been registered
+    this.log.debug('Loading accessory from cache:', accessory.displayName);
     this.accessories.set(accessory.UUID, accessory);
   }
 
-  /**
-   * This is an example method showing how to register discovered accessories.
-   * Accessories must only be registered once, previously created accessories
-   * must not be registered again to prevent "duplicate UUID" errors.
-   */
-  discoverDevices() {
-    // EXAMPLE ONLY
-    // A real plugin you would discover accessories from the local network, cloud services
-    // or a user-defined array in the platform config.
-    const exampleDevices = [
-      {
-        exampleUniqueId: 'ABCD',
-        exampleDisplayName: 'Bedroom',
-      },
-      {
-        exampleUniqueId: 'EFGH',
-        exampleDisplayName: 'Kitchen',
-      },
-      {
-        // This is an example of a device which uses a Custom Service
-        exampleUniqueId: 'IJKL',
-        exampleDisplayName: 'Backyard',
-        CustomService: 'AirPressureSensor',
-      },
-    ];
+  /** Stops all cloud activity; retrying with rejected credentials can lock the account. */
+  handleAuthFailure(err: AprilAireAuthError): void {
+    if (this.stopped) {
+      return;
+    }
+    this.log.error(`${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`);
+    this.stop();
+  }
 
-    // loop over the discovered devices and register each one if it has not already been registered
-    for (const device of exampleDevices) {
-      // generate a unique id for the accessory this should be generated from
-      // something globally unique, but constant, for example, the device serial
-      // number or MAC address
-      const uuid = this.api.hap.uuid.generate(device.exampleUniqueId);
+  async discoverDevices(): Promise<void> {
+    if (!this.client || this.stopped || this.discovering) {
+      return;
+    }
+    this.discovering = true;
+    clearTimeout(this.discoveryTimer);
 
-      // see if an accessory with the same uuid has already been registered and restored from
-      // the cached devices we stored in the `configureAccessory` method above
-      const existingAccessory = this.accessories.get(uuid);
+    try {
+      const hierarchy = await this.client.getHierarchy();
+      const keep = new Set<string>();
+      let complete = true;
 
-      if (existingAccessory) {
-        // the accessory already exists
-        this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-
-        // if you need to update the accessory.context then you should run `api.updatePlatformAccessories`. e.g.:
-        // existingAccessory.context.device = device;
-        // this.api.updatePlatformAccessories([existingAccessory]);
-
-        // create the accessory handler for the restored accessory
-        // this is imported from `platformAccessory.ts`
-        new ExamplePlatformAccessory(this, existingAccessory);
-
-        // it is possible to remove platform accessories at any time using `api.unregisterPlatformAccessories`, e.g.:
-        // remove platform accessories when no longer present
-        // this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [existingAccessory]);
-        // this.log.info('Removing existing accessory from cache:', existingAccessory.displayName);
-      } else {
-        // the accessory does not yet exist, so we need to create it
-        this.log.info('Adding new accessory:', device.exampleDisplayName);
-
-        // create a new accessory
-        const accessory = new this.api.platformAccessory(device.exampleDisplayName, uuid);
-
-        // store a copy of the device object in the `accessory.context`
-        // the `context` property can be used to store any data about the accessory you may need
-        accessory.context.device = device;
-
-        // create the accessory handler for the newly create accessory
-        // this is imported from `platformAccessory.ts`
-        new ExamplePlatformAccessory(this, accessory);
-
-        // link the accessory to your platform
-        this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      for (const device of hierarchy.devices) {
+        const uuid = this.api.hap.uuid.generate(device.deviceId);
+        try {
+          const settings = await this.client.getDehumidifierSettings(device.deviceId);
+          if (settings === undefined) {
+            this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
+            continue;
+          }
+          const [status, info] = await Promise.all([
+            this.client.getDehumidifierStatus(device.deviceId),
+            this.client.getDeviceInfo(device.deviceId).catch((err) => {
+              this.log.debug(`Could not read model information for ${device.deviceId}: ${errorMessage(err)}`);
+              return undefined;
+            }),
+          ]);
+          keep.add(uuid);
+          this.setUpDehumidifier(uuid, device, info, { settings, status });
+        } catch (err) {
+          if (err instanceof AprilAireAuthError) {
+            throw err;
+          }
+          complete = false;
+          if (this.accessories.has(uuid)) {
+            keep.add(uuid);
+          }
+          this.log.warn(`Could not read AprilAire device ${device.deviceId}: ${errorMessage(err)}`);
+        }
       }
 
-      // push into discoveredCacheUUIDs
-      this.discoveredCacheUUIDs.push(uuid);
+      if (complete) {
+        this.removeAccessoriesExcept(keep);
+      } else {
+        this.scheduleDiscovery(REDISCOVER_INCOMPLETE_MS);
+      }
+      if (this.handlers.size === 0) {
+        this.log.warn('No AprilAire dehumidifiers were found on this account.');
+      }
+      this.startPolling();
+    } catch (err) {
+      if (err instanceof AprilAireAuthError) {
+        this.handleAuthFailure(err);
+      } else {
+        this.log.warn(`Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${RETRY_DISCOVERY_MS / 1000} seconds.`);
+        this.scheduleDiscovery(RETRY_DISCOVERY_MS);
+      }
+    } finally {
+      this.discovering = false;
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.pollTimer);
+    clearTimeout(this.discoveryTimer);
+    for (const handler of this.handlers.values()) {
+      handler.dispose();
+    }
+  }
+
+  private setUpDehumidifier(uuid: string, device: DeviceRef, info: DeviceInfo | undefined, snapshot: DehumidifierSnapshot): void {
+    const existingHandler = this.handlers.get(uuid);
+    if (existingHandler) {
+      existingHandler.applySnapshot(snapshot);
+      return;
     }
 
-    // you can also deal with accessories from the cache which are no longer present by removing them from Homebridge
-    // for example, if your plugin logs into a cloud account to retrieve a device list, and a user has previously removed a device
-    // from this cloud account, then this device will no longer be present in the device list but will still be in the Homebridge cache
+    const context: DehumidifierContext = {
+      deviceId: device.deviceId,
+      displayName: device.roomName ? `${device.roomName} Dehumidifier` : 'AprilAire Dehumidifier',
+      access: device.access,
+      model: info?.model ?? '',
+      firmwareRev: info?.firmwareRev ?? '',
+    };
+
+    const cached = this.accessories.get(uuid);
+    if (cached) {
+      this.log.info('Restoring AprilAire dehumidifier from cache:', cached.displayName);
+      cached.context.device = { ...context, displayName: cached.context.device?.displayName ?? context.displayName };
+      this.handlers.set(uuid, new AprilAireDehumidifierAccessory(this, cached, this.client!, snapshot));
+      this.api.updatePlatformAccessories([cached]);
+      return;
+    }
+
+    this.log.info('Adding AprilAire dehumidifier:', context.displayName);
+    const accessory = new this.api.platformAccessory(context.displayName, uuid);
+    accessory.context.device = context;
+    this.handlers.set(uuid, new AprilAireDehumidifierAccessory(this, accessory, this.client!, snapshot));
+    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+    this.accessories.set(uuid, accessory);
+  }
+
+  private removeAccessoriesExcept(keep: Set<string>): void {
     for (const [uuid, accessory] of this.accessories) {
-      if (!this.discoveredCacheUUIDs.includes(uuid)) {
-        this.log.info('Removing existing accessory from cache:', accessory.displayName);
-        this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      if (keep.has(uuid)) {
+        continue;
       }
+      this.log.info('Removing AprilAire accessory that is no longer on the account:', accessory.displayName);
+      this.handlers.get(uuid)?.dispose();
+      this.handlers.delete(uuid);
+      this.accessories.delete(uuid);
+      this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+    }
+  }
+
+  private scheduleDiscovery(delayMs: number): void {
+    if (this.stopped) {
+      return;
+    }
+    clearTimeout(this.discoveryTimer);
+    this.discoveryTimer = setTimeout(() => {
+      void this.discoverDevices();
+    }, delayMs);
+  }
+
+  private startPolling(): void {
+    if (this.pollTimer || this.stopped) {
+      return;
+    }
+    this.pollTimer = setInterval(() => {
+      void this.pollAll();
+    }, this.pollIntervalMs);
+  }
+
+  private async pollAll(): Promise<void> {
+    if (this.polling || this.stopped) {
+      return;
+    }
+    this.polling = true;
+    try {
+      for (const handler of this.handlers.values()) {
+        if (this.stopped) {
+          break;
+        }
+        await handler.poll();
+      }
+    } finally {
+      this.polling = false;
     }
   }
 }

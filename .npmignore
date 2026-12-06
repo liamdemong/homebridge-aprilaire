@@ -1,5 +1,7 @@
 # Ignore source code
 src
+dist-test
+tsconfig.test.json
 
 # ------------- Defaults ------------- #
 

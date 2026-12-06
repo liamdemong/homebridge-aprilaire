@@ -1,17 +1,38 @@
 {
-  "pluginAlias": "ExampleHomebridgePlugin",
+  "pluginAlias": "AprilAire",
   "pluginType": "platform",
   "singular": true,
   "strictValidation": false,
+  "headerDisplay": "Uses the unofficial AprilAire Healthy Air cloud API. Sign in with the same email and password as the AprilAire Healthy Air app. Accounts with multi-factor authentication are not supported.",
   "schema": {
     "type": "object",
-    "required": ["name"],
+    "required": ["name", "username", "password"],
     "additionalProperties": false,
     "properties": {
       "name": {
         "title": "Name",
         "type": "string",
-        "default": "Example Dynamic Platform"
+        "default": "AprilAire"
+      },
+      "username": {
+        "title": "Healthy Air Email",
+        "type": "string",
+        "format": "email"
+      },
+      "password": {
+        "title": "Healthy Air Password",
+        "type": "string",
+        "x-schema-form": {
+          "type": "password"
+        }
+      },
+      "pollInterval": {
+        "title": "Poll Interval (seconds)",
+        "description": "How often to read dehumidifier state from the AprilAire cloud.",
+        "type": "integer",
+        "default": 30,
+        "minimum": 15,
+        "maximum": 3600
       }
     }
   }

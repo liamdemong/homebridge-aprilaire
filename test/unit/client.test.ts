@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { AprilAireClient, type TokenProvider } from '../../src/aprilaire/client.js';
+import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import { settingsPayload, statusPayload } from './fixtures.js';
+
+interface RecordedRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: unknown;
+}
+
+class FakeAuth implements TokenProvider {
+  token = 'token-1';
+  invalidations = 0;
+
+  async getIdToken() {
+    return this.token;
+  }
+
+  invalidate() {
+    this.invalidations++;
+    this.token = `token-${this.invalidations + 1}`;
+  }
+}
+
+function jsonResponse(status: number, body?: unknown): Response {
+  return new Response(body === undefined ? '' : JSON.stringify(body), { status });
+}
+
+function setUp(responses: Array<Response | Error>) {
+  const auth = new FakeAuth();
+  const requests: RecordedRequest[] = [];
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    requests.push({
+      url: String(input),
+      method: init?.method ?? 'GET',
+      headers: init?.headers as Record<string, string>,
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+    });
+    const next = responses.shift();
+    if (next === undefined) {
+      throw new Error('unexpected request');
+    }
+    if (next instanceof Error) {
+      throw next;
+    }
+    return next;
+  }) as typeof globalThis.fetch;
+  const client = new AprilAireClient(auth, { fetch, retryDelayMs: 0 });
+  return { auth, client, requests };
+}
+
+describe('AprilAireClient', () => {
+  it('reads settings with the ID token as a bearer token', async () => {
+    const { client, requests } = setUp([jsonResponse(200, settingsPayload())]);
+    const settings = await client.getDehumidifierSettings('dehum-001');
+
+    assert.equal(settings?.mode, 'on');
+    assert.equal(requests[0].url, 'https://device.aprilaire.io/dehum-001/settings');
+    assert.equal(requests[0].method, 'GET');
+    assert.equal(requests[0].headers.Authorization, 'Bearer token-1');
+  });
+
+  it('reads dehumidifier status from the status/dehumidifier route', async () => {
+    const { client, requests } = setUp([jsonResponse(200, statusPayload())]);
+    const status = await client.getDehumidifierStatus('dehum-001');
+
+    assert.equal(status.humSensors[0].reading, 49);
+    assert.equal(requests[0].url, 'https://device.aprilaire.io/dehum-001/status/dehumidifier');
+  });
+
+  it('patches mode and setpoint under the dehumidifier key', async () => {
+    const { client, requests } = setUp([jsonResponse(200), jsonResponse(200, {})]);
+    await client.setMode('dehum-001', 'off');
+    await client.setHumiditySetpoint('dehum-001', 45);
+
+    assert.deepEqual(requests.map((r) => [r.method, r.url, r.body]), [
+      ['PATCH', 'https://device.aprilaire.io/dehum-001/settings', { dehumidifier: { mode: 'off' } }],
+      ['PATCH', 'https://device.aprilaire.io/dehum-001/settings', { dehumidifier: { humiditySetpoint: 45 } }],
+    ]);
+    assert.equal(requests[0].headers['Content-Type'], 'application/json');
+  });
+
+  it('rejects setpoints the unit would ignore without sending them', async () => {
+    const { client, requests } = setUp([]);
+    await assert.rejects(client.setHumiditySetpoint('dehum-001', 39), RangeError);
+    await assert.rejects(client.setHumiditySetpoint('dehum-001', 81), RangeError);
+    await assert.rejects(client.setHumiditySetpoint('dehum-001', 50.5), RangeError);
+    assert.equal(requests.length, 0);
+  });
+
+  it('refreshes the token once after a 401 and retries', async () => {
+    const { auth, client, requests } = setUp([jsonResponse(401), jsonResponse(200, settingsPayload())]);
+    await client.getDehumidifierSettings('dehum-001');
+
+    assert.equal(auth.invalidations, 1);
+    assert.deepEqual(requests.map((r) => r.headers.Authorization), ['Bearer token-1', 'Bearer token-2']);
+  });
+
+  it('fails when the API still rejects a fresh token', async () => {
+    const { client } = setUp([jsonResponse(401), jsonResponse(401)]);
+    await assert.rejects(client.getHierarchy(), (err) => err instanceof AprilAireRequestError && err.status === 401);
+  });
+
+  it('retries network errors and server errors', async () => {
+    const { client, requests } = setUp([new TypeError('fetch failed'), jsonResponse(503), jsonResponse(200, { locations: [] })]);
+    const hierarchy = await client.getHierarchy();
+
+    assert.deepEqual(hierarchy.devices, []);
+    assert.equal(requests.length, 3);
+  });
+
+  it('gives up after the last attempt', async () => {
+    const { client } = setUp([new TypeError('fetch failed'), new TypeError('fetch failed'), new TypeError('fetch failed')]);
+    await assert.rejects(client.getHierarchy(), AprilAireRequestError);
+  });
+
+  it('does not retry client errors', async () => {
+    const { client, requests } = setUp([jsonResponse(404, { message: 'not found' })]);
+    await assert.rejects(client.getDeviceInfo('missing'), (err) => err instanceof AprilAireRequestError && err.status === 404);
+    assert.equal(requests.length, 1);
+  });
+
+  it('escapes device IDs in the path', async () => {
+    const { client, requests } = setUp([jsonResponse(200, {})]);
+    await client.getDeviceInfo('a/b');
+    assert.equal(requests[0].url, 'https://device.aprilaire.io/a%2Fb/status');
+  });
+});

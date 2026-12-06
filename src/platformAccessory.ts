@@ -1,148 +1,328 @@
-import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
+import type { CharacteristicValue, Logging, PlatformAccessory, Service } from 'homebridge';
 
-import type { ExampleHomebridgePlatform } from './platform.js';
+import type { AprilAireClient } from './aprilaire/client.js';
+import { AprilAireAuthError, errorMessage } from './aprilaire/errors.js';
+import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN, type DehumidifierSettings, type DehumidifierStatus } from './aprilaire/types.js';
+import {
+  activity,
+  capabilities,
+  currentHumidity,
+  isActive,
+  PENDING_WRITE_TIMEOUT_MS,
+  reconcileSettings,
+  targetHumidity,
+  type Capabilities,
+  type PendingField,
+  type PendingWrites,
+} from './dehumidifierState.js';
+import type { AprilAirePlatform } from './platform.js';
+
+export type DehumidifierApi = Pick<AprilAireClient, 'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'>;
+
+export interface DehumidifierContext {
+  deviceId: string;
+  displayName: string;
+  access: string;
+  model: string;
+  firmwareRev: string;
+}
+
+export interface DehumidifierSnapshot {
+  settings: DehumidifierSettings;
+  status: DehumidifierStatus;
+}
+
+const CONFIRM_DELAYS_MS = [6_000, PENDING_WRITE_TIMEOUT_MS + 1_000];
 
 /**
- * Platform Accessory
- * An instance of this class is created for each accessory your platform registers
- * Each accessory may expose multiple services of different service types.
+ * One AprilAire dehumidifier exposed as a HomeKit HumidifierDehumidifier.
+ * HomeKit reads are answered from the last poll; writes are applied optimistically and confirmed by later polls.
  */
-export class ExamplePlatformAccessory {
-  private service: Service;
+export class AprilAireDehumidifierAccessory {
+  private readonly service: Service;
+  private readonly filterService?: Service;
+  private readonly capabilities: Capabilities;
+  private readonly device: DehumidifierContext;
+  private readonly log: Logging;
 
-  /**
-   * These are just used to create a working example
-   * You should implement your own code to track the state of your accessory
-   */
-  private exampleStates = {
-    On: false,
-    Brightness: 100,
-  };
+  private settings: DehumidifierSettings;
+  private status: DehumidifierStatus;
+  private pending: PendingWrites = {};
+  private lastUpdated = Date.now();
+  private pollFailing = false;
+  private confirmTimers: NodeJS.Timeout[] = [];
 
   constructor(
-    private readonly platform: ExampleHomebridgePlatform,
+    private readonly platform: AprilAirePlatform,
     private readonly accessory: PlatformAccessory,
+    private readonly client: DehumidifierApi,
+    initial: DehumidifierSnapshot,
   ) {
-    // set accessory information
-    this.accessory.getService(this.platform.Service.AccessoryInformation)!
-      .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Default-Manufacturer')
-      .setCharacteristic(this.platform.Characteristic.Model, 'Default-Model')
-      .setCharacteristic(this.platform.Characteristic.SerialNumber, 'Default-Serial');
+    const { Characteristic, Service } = platform;
+    this.log = platform.log;
+    this.device = accessory.context.device as DehumidifierContext;
+    this.settings = initial.settings;
+    this.status = initial.status;
+    this.capabilities = capabilities(this.device.access, this.settings, this.status);
 
-    // get the LightBulb service if it exists, otherwise create a new LightBulb service
-    // you can create multiple services for each accessory
+    this.accessory.getService(Service.AccessoryInformation)!
+      .setCharacteristic(Characteristic.Manufacturer, 'AprilAire')
+      .setCharacteristic(Characteristic.Model, this.device.model || 'Dehumidifier')
+      .setCharacteristic(Characteristic.SerialNumber, this.device.deviceId)
+      .setCharacteristic(Characteristic.FirmwareRevision, this.device.firmwareRev || '0');
 
-    if (accessory.context.device.CustomService) {
-      // This is only required when using Custom Services and Characteristics not support by HomeKit
-      this.service = this.accessory.getService(this.platform.CustomServices[accessory.context.device.CustomService]) ||
-        this.accessory.addService(this.platform.CustomServices[accessory.context.device.CustomService]);
-    } else {
-      this.service = this.accessory.getService(this.platform.Service.Lightbulb) || this.accessory.addService(this.platform.Service.Lightbulb);
+    this.service = this.accessory.getService(Service.HumidifierDehumidifier)
+      || this.accessory.addService(Service.HumidifierDehumidifier);
+    this.service.setCharacteristic(Characteristic.Name, this.device.displayName);
+
+    this.service.getCharacteristic(Characteristic.Active)
+      .setProps({ perms: this.perms(this.capabilities.canSetPower) })
+      .onGet(() => this.readActive())
+      .onSet((value) => this.setActive(value));
+
+    this.service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState)
+      .setProps({
+        validValues: [
+          Characteristic.CurrentHumidifierDehumidifierState.INACTIVE,
+          Characteristic.CurrentHumidifierDehumidifierState.IDLE,
+          Characteristic.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
+        ],
+      })
+      .onGet(() => this.readCurrentState());
+
+    const dehumidifierOnly = Characteristic.TargetHumidifierDehumidifierState.DEHUMIDIFIER;
+    this.service.getCharacteristic(Characteristic.TargetHumidifierDehumidifierState)
+      .updateValue(dehumidifierOnly)
+      .setProps({ validValues: [dehumidifierOnly] })
+      .onGet(() => dehumidifierOnly)
+      .onSet(() => undefined);
+
+    this.service.getCharacteristic(Characteristic.CurrentRelativeHumidity)
+      .onGet(() => this.readCurrentHumidity());
+
+    if (this.capabilities.hasTarget) {
+      this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
+        .updateValue(targetHumidity(this.settings) ?? HUMIDITY_SETPOINT_MIN)
+        .setProps({
+          minValue: HUMIDITY_SETPOINT_MIN,
+          maxValue: HUMIDITY_SETPOINT_MAX,
+          minStep: 1,
+          perms: this.perms(this.capabilities.canSetTarget),
+        })
+        .onGet(() => this.readTargetHumidity())
+        .onSet((value) => this.setTargetHumidity(value));
+    } else if (this.service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)) {
+      this.service.removeCharacteristic(this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold));
     }
 
-    // set the service name, this is what is displayed as the default name on the Home app
-    // in this example we are using the name we stored in the `accessory.context` in the `discoverDevices` method.
-    this.service.setCharacteristic(this.platform.Characteristic.Name, accessory.context.device.exampleDisplayName);
+    const existingFilter = this.accessory.getService(Service.FilterMaintenance);
+    if (this.capabilities.hasFilter) {
+      this.filterService = existingFilter
+        || this.accessory.addService(Service.FilterMaintenance, `${this.device.displayName} Filter`);
+      this.filterService.getCharacteristic(Characteristic.FilterChangeIndication)
+        .onGet(() => this.readFilterChange());
+      this.service.addLinkedService(this.filterService);
+    } else if (existingFilter) {
+      this.accessory.removeService(existingFilter);
+    }
 
-    // each service must implement at-minimum the "required characteristics" for the given service type
-    // see https://developers.homebridge.io/#/service/Lightbulb
-
-    // register handlers for the On/Off Characteristic
-    this.service.getCharacteristic(this.platform.Characteristic.On)
-      .onSet(this.setOn.bind(this)) // SET - bind to the `setOn` method below
-      .onGet(this.getOn.bind(this)); // GET - bind to the `getOn` method below
-
-    // register handlers for the Brightness Characteristic
-    this.service.getCharacteristic(this.platform.Characteristic.Brightness)
-      .onSet(this.setBrightness.bind(this)); // SET - bind to the `setBrightness` method below
-
-    /**
-     * Creating multiple services of the same type.
-     *
-     * To avoid "Cannot add a Service with the same UUID another Service without also defining a unique 'subtype' property." error,
-     * when creating multiple services of the same type, you need to use the following syntax to specify a name and subtype id:
-     * this.accessory.getService('NAME') || this.accessory.addService(this.platform.Service.Lightbulb, 'NAME', 'USER_DEFINED_SUBTYPE_ID');
-     *
-     * The USER_DEFINED_SUBTYPE must be unique to the platform accessory (if you platform exposes multiple accessories, each accessory
-     * can use the same subtype id.)
-     */
-
-    // Example: add two "motion sensor" services to the accessory
-    const motionSensorOneService = this.accessory.getService('Motion Sensor One Name')
-      || this.accessory.addService(this.platform.Service.MotionSensor, 'Motion Sensor One Name', 'YourUniqueIdentifier-1');
-
-    const motionSensorTwoService = this.accessory.getService('Motion Sensor Two Name')
-      || this.accessory.addService(this.platform.Service.MotionSensor, 'Motion Sensor Two Name', 'YourUniqueIdentifier-2');
-
-    /**
-     * Updating characteristics values asynchronously.
-     *
-     * Example showing how to update the state of a Characteristic asynchronously instead
-     * of using the `on('get')` handlers.
-     * Here we change update the motion sensor trigger states on and off every 10 seconds
-     * the `updateCharacteristic` method.
-     *
-     */
-    let motionDetected = false;
-    setInterval(() => {
-      // EXAMPLE - inverse the trigger
-      motionDetected = !motionDetected;
-
-      // push the new value to HomeKit
-      motionSensorOneService.updateCharacteristic(this.platform.Characteristic.MotionDetected, motionDetected);
-      motionSensorTwoService.updateCharacteristic(this.platform.Characteristic.MotionDetected, !motionDetected);
-
-      this.platform.log.debug('Triggering motionSensorOneService:', motionDetected);
-      this.platform.log.debug('Triggering motionSensorTwoService:', !motionDetected);
-    }, 10000);
+    this.pushCharacteristics();
   }
 
-  /**
-   * Handle "SET" requests from HomeKit
-   * These are sent when the user changes the state of an accessory, for example, turning on a Light bulb.
-   */
-  async setOn(value: CharacteristicValue) {
-    // implement your own code to turn your device on/off
-    this.exampleStates.On = value as boolean;
-
-    this.platform.log.debug('Set Characteristic On ->', value);
+  get deviceId(): string {
+    return this.device.deviceId;
   }
 
-  /**
-   * Handle the "GET" requests from HomeKit
-   * These are sent when HomeKit wants to know the current state of the accessory, for example, checking if a Light bulb is on.
-   *
-   * GET requests should return as fast as possible. A long delay here will result in
-   * HomeKit being unresponsive and a bad user experience in general.
-   *
-   * If your device takes time to respond you should update the status of your device
-   * asynchronously instead using the `updateCharacteristic` method instead.
-   * In this case, you may decide not to implement `onGet` handlers, which may speed up
-   * the responsiveness of your device in the Home app.
-
-   * @example
-   * this.service.updateCharacteristic(this.platform.Characteristic.On, true)
-   */
-  async getOn(): Promise<CharacteristicValue> {
-    // implement your own code to check if the device is on
-    const isOn = this.exampleStates.On;
-
-    this.platform.log.debug('Get Characteristic On ->', isOn);
-
-    // if you need to return an error to show the device as "Not Responding" in the Home app:
-    // throw new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-
-    return isOn;
+  /** Reads settings and status from the cloud. Never throws; failures are logged and reported to the platform. */
+  async poll(): Promise<void> {
+    try {
+      const [settings, status] = await Promise.all([
+        this.client.getDehumidifierSettings(this.device.deviceId),
+        this.client.getDehumidifierStatus(this.device.deviceId),
+      ]);
+      if (settings === undefined) {
+        throw new Error('the device no longer reports dehumidifier settings');
+      }
+      this.applySnapshot({ settings, status });
+      if (this.pollFailing) {
+        this.pollFailing = false;
+        this.log.info(`${this.device.displayName}: reconnected to AprilAire`);
+      }
+    } catch (err) {
+      if (err instanceof AprilAireAuthError) {
+        this.platform.handleAuthFailure(err);
+        return;
+      }
+      if (!this.pollFailing) {
+        this.pollFailing = true;
+        this.log.warn(`${this.device.displayName}: could not read state from AprilAire: ${errorMessage(err)}`);
+      } else {
+        this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(err)}`);
+      }
+    }
   }
 
-  /**
-   * Handle "SET" requests from HomeKit
-   * These are sent when the user changes the state of an accessory, for example, changing the Brightness
-   */
-  async setBrightness(value: CharacteristicValue) {
-    // implement your own code to set the brightness
-    this.exampleStates.Brightness = value as number;
+  applySnapshot(snapshot: DehumidifierSnapshot): void {
+    const result = reconcileSettings(snapshot.settings, this.pending, Date.now());
+    for (const field of result.unapplied) {
+      this.log.warn(`${this.device.displayName}: the dehumidifier did not apply the ${field} change; showing its reported value instead`);
+    }
+    this.pending = result.pending;
+    this.settings = result.settings;
+    this.status = snapshot.status;
+    this.lastUpdated = Date.now();
+    this.pushCharacteristics();
+  }
 
-    this.platform.log.debug('Set Characteristic Brightness -> ', value);
+  dispose(): void {
+    this.clearConfirmTimers();
+  }
+
+  private perms(writable: boolean) {
+    const { Perms } = this.platform.api.hap;
+    return writable ? [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY] : [Perms.PAIRED_READ, Perms.NOTIFY];
+  }
+
+  private pushCharacteristics(): void {
+    const { Characteristic } = this.platform;
+    this.service.updateCharacteristic(Characteristic.Active, this.activeValue());
+    this.service.updateCharacteristic(Characteristic.CurrentHumidifierDehumidifierState, this.currentStateValue());
+    const humidity = currentHumidity(this.status);
+    if (humidity !== undefined) {
+      this.service.updateCharacteristic(Characteristic.CurrentRelativeHumidity, humidity);
+    }
+    const target = targetHumidity(this.settings);
+    if (this.capabilities.hasTarget && target !== undefined) {
+      this.service.updateCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold, target);
+    }
+    this.filterService?.updateCharacteristic(Characteristic.FilterChangeIndication, this.filterChangeValue());
+  }
+
+  private activeValue(): number {
+    const { Active } = this.platform.Characteristic;
+    return isActive(this.settings, this.status) ? Active.ACTIVE : Active.INACTIVE;
+  }
+
+  private currentStateValue(): number {
+    const { CurrentHumidifierDehumidifierState: State } = this.platform.Characteristic;
+    switch (activity(this.settings, this.status)) {
+    case 'dehumidifying':
+      return State.DEHUMIDIFYING;
+    case 'idle':
+      return State.IDLE;
+    default:
+      return State.INACTIVE;
+    }
+  }
+
+  private filterChangeValue(): number {
+    const { FilterChangeIndication } = this.platform.Characteristic;
+    return this.status.filterService?.needsService ? FilterChangeIndication.CHANGE_FILTER : FilterChangeIndication.FILTER_OK;
+  }
+
+  private assertFresh(): void {
+    if (Date.now() - this.lastUpdated > this.platform.staleAfterMs) {
+      const { HapStatusError, HAPStatus } = this.platform.api.hap;
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+  }
+
+  private readActive(): CharacteristicValue {
+    this.assertFresh();
+    return this.activeValue();
+  }
+
+  private readCurrentState(): CharacteristicValue {
+    this.assertFresh();
+    return this.currentStateValue();
+  }
+
+  private readCurrentHumidity(): CharacteristicValue {
+    this.assertFresh();
+    return currentHumidity(this.status) ?? 0;
+  }
+
+  private readTargetHumidity(): CharacteristicValue {
+    this.assertFresh();
+    return targetHumidity(this.settings) ?? HUMIDITY_SETPOINT_MIN;
+  }
+
+  private readFilterChange(): CharacteristicValue {
+    this.assertFresh();
+    return this.filterChangeValue();
+  }
+
+  private async setActive(value: CharacteristicValue): Promise<void> {
+    const { HapStatusError, HAPStatus } = this.platform.api.hap;
+    if (!this.capabilities.canSetPower) {
+      throw new HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
+    }
+    const wantActive = value === this.platform.Characteristic.Active.ACTIVE;
+    if (wantActive === isActive(this.settings, this.status)) {
+      return;
+    }
+    const mode = wantActive ? 'on' : 'off';
+    this.log.info(`${this.device.displayName}: turning ${mode}`);
+    await this.write('mode', mode, () => this.client.setMode(this.device.deviceId, mode));
+  }
+
+  private async setTargetHumidity(value: CharacteristicValue): Promise<void> {
+    const { HapStatusError, HAPStatus } = this.platform.api.hap;
+    if (!this.capabilities.canSetTarget) {
+      throw new HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
+    }
+    const setpoint = Math.round(Number(value));
+    if (!Number.isFinite(setpoint) || setpoint < HUMIDITY_SETPOINT_MIN || setpoint > HUMIDITY_SETPOINT_MAX) {
+      throw new HapStatusError(HAPStatus.INVALID_VALUE_IN_REQUEST);
+    }
+    if (setpoint === this.settings.humiditySetpoint) {
+      return;
+    }
+    this.log.info(`${this.device.displayName}: setting humidity target to ${setpoint}%`);
+    await this.write('humiditySetpoint', setpoint, () => this.client.setHumiditySetpoint(this.device.deviceId, setpoint));
+  }
+
+  private async write<K extends PendingField>(
+    field: K,
+    value: NonNullable<DehumidifierSettings[K]>,
+    send: () => Promise<void>,
+  ): Promise<void> {
+    const previousValue = this.settings[field];
+    const previousPending = this.pending[field];
+    this.pending = {
+      ...this.pending,
+      [field]: { value, baseAsOf: this.settings.asOf, deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS },
+    };
+    this.settings = { ...this.settings, [field]: value };
+    this.pushCharacteristics();
+
+    try {
+      await send();
+    } catch (err) {
+      this.settings = { ...this.settings, [field]: previousValue };
+      this.pending = { ...this.pending, [field]: previousPending };
+      this.pushCharacteristics();
+      if (err instanceof AprilAireAuthError) {
+        this.platform.handleAuthFailure(err);
+      } else {
+        this.log.error(`${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`);
+      }
+      const { HapStatusError, HAPStatus } = this.platform.api.hap;
+      throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+
+    this.scheduleConfirm();
+  }
+
+  private scheduleConfirm(): void {
+    this.clearConfirmTimers();
+    this.confirmTimers = CONFIRM_DELAYS_MS.map((delay) => setTimeout(() => void this.poll(), delay));
+  }
+
+  private clearConfirmTimers(): void {
+    for (const timer of this.confirmTimers) {
+      clearTimeout(timer);
+    }
+    this.confirmTimers = [];
   }
 }

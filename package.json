@@ -1,23 +1,26 @@
 {
-  "name": "homebridge-plugin-name",
-  "displayName": "Plugin Name",
+  "name": "homebridge-aprilaire",
+  "displayName": "AprilAire",
   "type": "module",
   "version": "1.0.0",
   "private": true,
-  "description": "A short description about what your plugin does.",
-  "author": "Your Name",
+  "description": "Control AprilAire Healthy Air Wi-Fi dehumidifiers from HomeKit through the AprilAire cloud.",
+  "author": "Liam DeMong",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/USERNAME/GITHUB_PROJECT_NAME#readme",
+  "homepage": "https://github.com/liamdemong/homebridge-aprilaire#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/USERNAME/GITHUB_PROJECT_NAME.git"
+    "url": "https://github.com/liamdemong/homebridge-aprilaire.git"
   },
   "bugs": {
-    "url": "https://github.com/USERNAME/GITHUB_PROJECT_NAME/issues"
+    "url": "https://github.com/liamdemong/homebridge-aprilaire/issues"
   },
   "keywords": [
     "homebridge-plugin",
-    "supports-hap"
+    "supports-hap",
+    "aprilaire",
+    "healthy-air",
+    "dehumidifier"
   ],
   "main": "dist/index.js",
   "engines": {
@@ -27,14 +30,16 @@
   "scripts": {
     "build": "rimraf ./dist && tsc",
     "lint": "eslint . --max-warnings=0",
-    "prepublishOnly": "npm run lint && npm run build",
+    "test": "rimraf ./dist-test && tsc -p tsconfig.test.json && node --test \"dist-test/test/unit/**/*.test.js\"",
+    "prepublishOnly": "npm run lint && npm run test && npm run build",
     "watch": "npm run build && npm link && nodemon"
   },
   "dependencies": {
-    "homebridge-lib": "^8.1.4"
+    "amazon-cognito-identity-js": "^6.3.22"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@homebridge/hap-nodejs": "^2.3.1",
     "@types/node": "^26.2.0",
     "eslint": "^10.9.0",
     "homebridge": "^2.4.0",
