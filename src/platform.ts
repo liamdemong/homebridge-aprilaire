@@ -2,21 +2,18 @@ import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAcces
 
 import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
-import { AprilAireAuthError, errorMessage } from './aprilaire/errors.js';
+import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
 import type { DeviceInfo, DeviceRef } from './aprilaire/types.js';
 import { AprilAireDehumidifierAccessory, type DehumidifierContext, type DehumidifierSnapshot } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
-const DEFAULT_POLL_INTERVAL_S = 30;
-const MIN_POLL_INTERVAL_S = 15;
-const MAX_POLL_INTERVAL_S = 3600;
+const POLL_INTERVAL_MS = 120_000;
 const RETRY_DISCOVERY_MS = 60_000;
 const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
 
 export interface AprilAireConfig extends PlatformConfig {
   username?: string;
   password?: string;
-  pollInterval?: number;
 }
 
 export type PlatformClient = Pick<
@@ -33,9 +30,8 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
   public readonly Characteristic: typeof Characteristic;
 
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  public readonly pollIntervalMs: number;
   /** HomeKit reports "No Response" once the last successful poll is older than this. */
-  public readonly staleAfterMs: number;
+  public readonly staleAfterMs = Math.max(3 * POLL_INTERVAL_MS, 5 * 60_000);
 
   private readonly handlers = new Map<string, AprilAireDehumidifierAccessory>();
   private readonly client?: PlatformClient;
@@ -44,6 +40,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
   private discovering = false;
   private polling = false;
   private stopped = false;
+  private rateLimitedUntil = 0;
 
   constructor(
     public readonly log: Logging,
@@ -53,13 +50,6 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
   ) {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
-
-    const pollInterval = Number(config.pollInterval ?? DEFAULT_POLL_INTERVAL_S);
-    const pollIntervalS = Number.isFinite(pollInterval)
-      ? Math.min(MAX_POLL_INTERVAL_S, Math.max(MIN_POLL_INTERVAL_S, Math.round(pollInterval)))
-      : DEFAULT_POLL_INTERVAL_S;
-    this.pollIntervalMs = pollIntervalS * 1000;
-    this.staleAfterMs = Math.max(3 * this.pollIntervalMs, 5 * 60_000);
 
     if (client) {
       this.client = client;
@@ -90,8 +80,22 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.stop();
   }
 
+  /** Pauses background cloud reads. The current HomeKit write still fails immediately. */
+  handleRateLimit(err: AprilAireRateLimitError): void {
+    const until = Date.now() + err.retryAfterMs;
+    if (until <= this.rateLimitedUntil) {
+      return;
+    }
+    this.rateLimitedUntil = until;
+    this.log.warn(`AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`);
+  }
+
   async discoverDevices(): Promise<void> {
     if (!this.client || this.stopped || this.discovering) {
+      return;
+    }
+    if (this.rateLimitActive()) {
+      this.scheduleDiscovery(this.rateLimitedUntil - Date.now());
       return;
     }
     this.discovering = true;
@@ -113,6 +117,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
           const [status, info] = await Promise.all([
             this.client.getDehumidifierStatus(device.deviceId),
             this.client.getDeviceInfo(device.deviceId).catch((err) => {
+              if (err instanceof AprilAireRateLimitError) {
+                throw err;
+              }
               this.log.debug(`Could not read model information for ${device.deviceId}: ${errorMessage(err)}`);
               return undefined;
             }),
@@ -120,7 +127,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
           keep.add(uuid);
           this.setUpDehumidifier(uuid, device, info, { settings, status });
         } catch (err) {
-          if (err instanceof AprilAireAuthError) {
+          if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
             throw err;
           }
           complete = false;
@@ -143,6 +150,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
         this.handleAuthFailure(err);
+      } else if (err instanceof AprilAireRateLimitError) {
+        this.handleRateLimit(err);
+        this.scheduleDiscovery(err.retryAfterMs);
       } else {
         this.log.warn(`Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${RETRY_DISCOVERY_MS / 1000} seconds.`);
         this.scheduleDiscovery(RETRY_DISCOVERY_MS);
@@ -222,17 +232,21 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     }
     this.pollTimer = setInterval(() => {
       void this.pollAll();
-    }, this.pollIntervalMs);
+    }, POLL_INTERVAL_MS);
+  }
+
+  private rateLimitActive(): boolean {
+    return Date.now() < this.rateLimitedUntil;
   }
 
   private async pollAll(): Promise<void> {
-    if (this.polling || this.stopped) {
+    if (this.polling || this.stopped || this.rateLimitActive()) {
       return;
     }
     this.polling = true;
     try {
       for (const handler of this.handlers.values()) {
-        if (this.stopped) {
+        if (this.stopped || this.rateLimitActive()) {
           break;
         }
         await handler.poll();

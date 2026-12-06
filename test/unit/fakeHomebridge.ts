@@ -68,6 +68,7 @@ export function createAccessoryHost(staleAfterMs = 5 * 60_000) {
     handleAuthFailure: (err: AprilAireAuthError) => {
       authFailures.push(err);
     },
+    handleRateLimit: () => undefined,
   };
   return { platform: host as unknown as AprilAirePlatform, entries, authFailures };
 }

@@ -96,10 +96,7 @@ describe('AprilAirePlatform', () => {
     assert.match(entries.find((e) => e.level === 'error')!.message, /Check the email and password/);
   });
 
-  it('clamps the poll interval and requires credentials', () => {
-    assert.equal(setUp(new FakeClient(), { ...config, pollInterval: 1 }).platform.pollIntervalMs, 15_000);
-    assert.equal(setUp(new FakeClient(), { ...config, pollInterval: 45 }).platform.pollIntervalMs, 45_000);
-
+  it('requires credentials', () => {
     const { log, entries } = createLog();
     const { api } = createApi();
     platforms.push(new AprilAirePlatform(log, { platform: 'AprilAire', name: 'AprilAire' }, api));

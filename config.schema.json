@@ -25,14 +25,6 @@
         "x-schema-form": {
           "type": "password"
         }
-      },
-      "pollInterval": {
-        "title": "Poll Interval (seconds)",
-        "description": "How often to read dehumidifier state from the AprilAire cloud.",
-        "type": "integer",
-        "default": 30,
-        "minimum": 15,
-        "maximum": 3600
       }
     }
   }

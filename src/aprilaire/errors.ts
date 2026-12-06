@@ -18,3 +18,15 @@ export class AprilAireRequestError extends Error {
     super(message, options);
   }
 }
+
+/**
+ * The cloud refused the call with HTTP 429. `retryAfterMs` is how long to wait before another request.
+ * Callers should fail the current operation immediately and pause background reads.
+ */
+export class AprilAireRateLimitError extends AprilAireRequestError {
+  override name = 'AprilAireRateLimitError';
+
+  constructor(message: string, readonly retryAfterMs: number, options?: ErrorOptions) {
+    super(message, 429, options);
+  }
+}

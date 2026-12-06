@@ -28,7 +28,7 @@ Controls only appear when the AprilAire cloud reports them for your unit:
 - A unit that does not report a mode shows its sensors but cannot be turned on or off from HomeKit.
 - A unit shared with you without **manage** access is read-only.
 
-Changes from HomeKit show up on the unit about 5 seconds later. The plugin reads state from the cloud every 30 seconds by default.
+Changes from HomeKit show up on the unit about 5 seconds later. The plugin reads state from the cloud every 2 minutes by default.
 
 ## Requirements
 
@@ -45,8 +45,7 @@ Configure the plugin in the Homebridge UI, or add this to the `platforms` sectio
   "platform": "AprilAire",
   "name": "AprilAire",
   "username": "you@example.com",
-  "password": "your-healthy-air-password",
-  "pollInterval": 30
+  "password": "your-healthy-air-password"
 }
 ```
 
@@ -54,7 +53,6 @@ Configure the plugin in the Homebridge UI, or add this to the `platforms` sectio
 | --- | --- | --- |
 | `username` | Yes | Healthy Air app email |
 | `password` | Yes | Healthy Air app password |
-| `pollInterval` | No | Seconds between cloud reads. Default `30`, minimum `15`. |
 
 Your password is stored in Homebridge's `config.json`, like other cloud-based plugins.
 

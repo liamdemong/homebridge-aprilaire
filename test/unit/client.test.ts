@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { AprilAireClient, type TokenProvider } from '../../src/aprilaire/client.js';
-import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import { AprilAireClient, rateLimitRetryMs, type TokenProvider } from '../../src/aprilaire/client.js';
+import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import { settingsPayload, statusPayload } from './fixtures.js';
 
 interface RecordedRequest {
@@ -26,8 +26,8 @@ class FakeAuth implements TokenProvider {
   }
 }
 
-function jsonResponse(status: number, body?: unknown): Response {
-  return new Response(body === undefined ? '' : JSON.stringify(body), { status });
+function jsonResponse(status: number, body?: unknown, headers?: HeadersInit): Response {
+  return new Response(body === undefined ? '' : JSON.stringify(body), { status, headers });
 }
 
 function setUp(responses: Array<Response | Error>) {
@@ -116,6 +116,23 @@ describe('AprilAireClient', () => {
   it('gives up after the last attempt', async () => {
     const { client } = setUp([new TypeError('fetch failed'), new TypeError('fetch failed'), new TypeError('fetch failed')]);
     await assert.rejects(client.getHierarchy(), AprilAireRequestError);
+  });
+
+  it('fails a rate limit immediately and does not send another request during the cooldown', async () => {
+    const { client, requests } = setUp([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '90' })]);
+
+    await assert.rejects(
+      client.getHierarchy(),
+      (err) => err instanceof AprilAireRateLimitError && err.retryAfterMs === 90_000 && err.status === 429,
+    );
+    await assert.rejects(client.getDehumidifierSettings('dehum-001'), AprilAireRateLimitError);
+    assert.equal(requests.length, 1);
+  });
+
+  it('uses a 60 second cooldown when Retry-After is missing and caps it at 5 minutes', () => {
+    assert.equal(rateLimitRetryMs(jsonResponse(429)), 60_000);
+    assert.equal(rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '9999' })), 5 * 60_000);
+    assert.equal(rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '0' })), 1_000);
   });
 
   it('does not retry client errors', async () => {

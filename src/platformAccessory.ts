@@ -1,7 +1,7 @@
 import type { CharacteristicValue, Logging, PlatformAccessory, Service } from 'homebridge';
 
 import type { AprilAireClient } from './aprilaire/client.js';
-import { AprilAireAuthError, errorMessage } from './aprilaire/errors.js';
+import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
 import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN, type DehumidifierSettings, type DehumidifierStatus } from './aprilaire/types.js';
 import {
   activity,
@@ -151,6 +151,10 @@ export class AprilAireDehumidifierAccessory {
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
         this.platform.handleAuthFailure(err);
+        return;
+      }
+      if (err instanceof AprilAireRateLimitError) {
+        this.platform.handleRateLimit(err);
         return;
       }
       if (!this.pollFailing) {
@@ -304,6 +308,8 @@ export class AprilAireDehumidifierAccessory {
       this.pushCharacteristics();
       if (err instanceof AprilAireAuthError) {
         this.platform.handleAuthFailure(err);
+      } else if (err instanceof AprilAireRateLimitError) {
+        this.platform.handleRateLimit(err);
       } else {
         this.log.error(`${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`);
       }
