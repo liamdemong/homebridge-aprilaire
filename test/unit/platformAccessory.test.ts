@@ -84,11 +84,12 @@ describe('AprilAireDehumidifierAccessory', () => {
   });
 
   it('turns the unit off and keeps the new state until the unit reports back', async () => {
-    const { client, handler, service } = setUp();
+    const { client, entries, handler, service } = setUp();
     const active = service.getCharacteristic(Characteristic.Active);
 
     await active.handleSetRequest(Characteristic.Active.INACTIVE);
     assert.deepEqual(client.writes, [['dehum-001', 'mode', 'off']]);
+    assert.ok(entries.some((e) => e.level === 'info' && e.message.includes('HomeKit asked to turn the dehumidifier off')));
     assert.equal(active.value, Characteristic.Active.INACTIVE);
     assert.equal(
       service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState).value,
@@ -200,9 +201,10 @@ describe('AprilAireDehumidifierAccessory', () => {
   });
 
   it('applies push updates without touching fields they leave out', () => {
-    const { handler, service } = setUp();
+    const { entries, handler, service } = setUp();
 
     handler.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:09.000Z', status: { isCompOn: true } });
+    assert.ok(entries.some((e) => e.level === 'debug' && e.message.includes('the dehumidifier reported it is dehumidifying')));
     assert.equal(
       service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState).value,
       Characteristic.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
@@ -256,10 +258,12 @@ describe('AprilAireDehumidifierAccessory', () => {
     const humidity = service.getCharacteristic(Characteristic.CurrentRelativeHumidity);
 
     handler.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z' });
+    assert.equal(service.getCharacteristic(Characteristic.Active).statusCode, HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     await assert.rejects(humidity.handleGetRequest(), (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     assert.ok(entries.some((e) => e.level === 'warn' && e.message.includes('offline')));
 
     handler.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z', rescinded: '2026-03-24T00:06:00.000Z' });
+    assert.equal(service.getCharacteristic(Characteristic.Active).statusCode, HAPStatus.SUCCESS);
     assert.equal(await humidity.handleGetRequest(), 49);
   });
 
@@ -281,6 +285,33 @@ describe('AprilAireDehumidifierAccessory', () => {
 
     mock.timers.tick(60 * 60_000);
     assert.equal(await service.getCharacteristic(Characteristic.CurrentRelativeHumidity).handleGetRequest(), 49);
+  });
+
+  it('marks no response after repeated poll failures, then clears it when a read succeeds', async () => {
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    const { client, handler, service } = setUp({ staleAfterMs: 60_000 });
+    const active = service.getCharacteristic(Characteristic.Active);
+    client.settings.set('dehum-001', new AprilAireRequestError('fetch failed'));
+
+    await handler.poll();
+    assert.equal(active.statusCode, HAPStatus.SUCCESS);
+    mock.timers.tick(60_001);
+    await handler.poll();
+    assert.equal(active.statusCode, HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+
+    client.settings.set('dehum-001', settings());
+    await handler.poll();
+    assert.equal(active.statusCode, HAPStatus.SUCCESS);
+    assert.equal(active.value, Characteristic.Active.ACTIVE);
+  });
+
+  it('rejects a request to run as a humidifier', async () => {
+    const { service } = setUp();
+    const target = service.getCharacteristic(Characteristic.TargetHumidifierDehumidifierState);
+    await assert.rejects(
+      target.handleSetRequest(Characteristic.TargetHumidifierDehumidifierState.HUMIDIFIER),
+      (err) => err === HAPStatus.INVALID_VALUE_IN_REQUEST,
+    );
   });
 
   it('reports no response once the last successful poll is too old', async () => {
