@@ -3,13 +3,19 @@ import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAcces
 import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
-import type { DeviceInfo, DeviceRef } from './aprilaire/types.js';
+import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
+import type { DeviceInfo, DeviceRef, SocketUpdate } from './aprilaire/types.js';
 import { AprilAireDehumidifierAccessory, type DehumidifierContext, type DehumidifierSnapshot } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
-const POLL_INTERVAL_MS = 120_000;
+/** How often devices are polled while their location's live updates are disconnected. */
+const FALLBACK_POLL_MS = 120_000;
+/** Every device is still read this often, in case a live update was missed. */
+const SAFETY_POLL_MS = 15 * 60_000;
 const RETRY_DISCOVERY_MS = 60_000;
 const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
+/** A device change can send several refresh events at once; read the hierarchy once after they settle. */
+const REFRESH_EVENT_DELAY_MS = 5_000;
 
 export interface AprilAireConfig extends PlatformConfig {
   username?: string;
@@ -21,40 +27,55 @@ export type PlatformClient = Pick<
   'getHierarchy' | 'getDeviceInfo' | 'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'
 >;
 
+export interface LiveUpdates {
+  readonly live: boolean;
+  start(): void;
+  stop(): void;
+}
+
+export type OpenLiveUpdates = (locationId: string, locationName: string, listener: LocationSocketListener) => LiveUpdates;
+
 /**
  * Signs in to the AprilAire Healthy Air cloud, registers every dehumidifier on the account,
- * and polls each one on a fixed interval.
+ * and keeps them current from AprilAire's live updates, polling only as a fallback.
  */
 export class AprilAirePlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  /** HomeKit reports "No Response" once the last successful poll is older than this. */
-  public readonly staleAfterMs = Math.max(3 * POLL_INTERVAL_MS, 5 * 60_000);
+  /** Without live updates, HomeKit reports "No Response" once the last successful read is older than this. */
+  public readonly staleAfterMs = Math.max(3 * FALLBACK_POLL_MS, 5 * 60_000);
 
   private readonly handlers = new Map<string, AprilAireDehumidifierAccessory>();
+  private readonly sockets = new Map<string, LiveUpdates>();
   private readonly client?: PlatformClient;
+  private readonly openLiveUpdates?: OpenLiveUpdates;
   private pollTimer?: NodeJS.Timeout;
   private discoveryTimer?: NodeJS.Timeout;
   private discovering = false;
   private polling = false;
   private stopped = false;
   private rateLimitedUntil = 0;
+  private lastSafetyPoll = 0;
 
   constructor(
     public readonly log: Logging,
     public readonly config: AprilAireConfig,
     public readonly api: API,
     client?: PlatformClient,
+    openLiveUpdates?: OpenLiveUpdates,
   ) {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
     if (client) {
       this.client = client;
+      this.openLiveUpdates = openLiveUpdates;
     } else if (config.username && config.password) {
-      this.client = new AprilAireClient(new CognitoAuth(config.username, config.password, log));
+      const auth = new CognitoAuth(config.username, config.password, log);
+      this.client = new AprilAireClient(auth);
+      this.openLiveUpdates = (locationId, locationName, listener) => new LocationSocket(locationId, locationName, auth, log, listener);
     } else {
       this.log.error('Set your AprilAire Healthy Air email and password in the plugin settings, then restart Homebridge.');
       return;
@@ -88,6 +109,11 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     }
     this.rateLimitedUntil = until;
     this.log.warn(`AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`);
+  }
+
+  /** Whether live updates for the location are connected, so its devices' state is current without polling. */
+  isLive(locationId: string): boolean {
+    return this.sockets.get(locationId)?.live ?? false;
   }
 
   async discoverDevices(): Promise<void> {
@@ -146,6 +172,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
       if (this.handlers.size === 0) {
         this.log.warn('No AprilAire dehumidifiers were found on this account.');
       }
+      this.syncLiveUpdates(new Map(hierarchy.devices.map((device) => [device.locationId, device.locationName])));
       this.startPolling();
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
@@ -166,6 +193,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.stopped = true;
     clearInterval(this.pollTimer);
     clearTimeout(this.discoveryTimer);
+    for (const socket of this.sockets.values()) {
+      socket.stop();
+    }
+    this.sockets.clear();
     for (const handler of this.handlers.values()) {
       handler.dispose();
     }
@@ -180,6 +211,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
 
     const context: DehumidifierContext = {
       deviceId: device.deviceId,
+      locationId: device.locationId,
       displayName: device.roomName ? `${device.roomName} Dehumidifier` : 'AprilAire Dehumidifier',
       access: device.access,
       model: info?.model ?? '',
@@ -226,22 +258,64 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     }, delayMs);
   }
 
+  /** Opens live updates for each location that has a dehumidifier and closes them for locations that no longer do. */
+  private syncLiveUpdates(locationNames: Map<string, string>): void {
+    if (!this.openLiveUpdates || this.stopped) {
+      return;
+    }
+    const wanted = new Set([...this.handlers.values()].map((handler) => handler.locationId));
+    for (const [locationId, socket] of this.sockets) {
+      if (!wanted.has(locationId)) {
+        socket.stop();
+        this.sockets.delete(locationId);
+      }
+    }
+    for (const locationId of wanted) {
+      if (this.sockets.has(locationId)) {
+        continue;
+      }
+      const socket = this.openLiveUpdates(locationId, locationNames.get(locationId) || 'AprilAire', {
+        onUpdates: (updates) => this.handleUpdates(updates),
+        onAuthFailure: (err) => this.handleAuthFailure(err),
+      });
+      this.sockets.set(locationId, socket);
+      socket.start();
+    }
+  }
+
+  private handleUpdates(updates: SocketUpdate[]): void {
+    for (const update of updates) {
+      if (update.type === 'refresh') {
+        this.log.debug('AprilAire reported an account change; reading the device list again');
+        this.scheduleDiscovery(REFRESH_EVENT_DELAY_MS);
+        continue;
+      }
+      this.handlers.get(this.api.hap.uuid.generate(update.deviceId))?.applyUpdate(update);
+    }
+  }
+
   private startPolling(): void {
     if (this.pollTimer || this.stopped) {
       return;
     }
+    this.lastSafetyPoll = Date.now();
     this.pollTimer = setInterval(() => {
       void this.pollAll();
-    }, POLL_INTERVAL_MS);
+    }, FALLBACK_POLL_MS);
   }
 
   private rateLimitActive(): boolean {
     return Date.now() < this.rateLimitedUntil;
   }
 
+  /** Polls devices without live updates every tick, and every device once per safety interval. */
   private async pollAll(): Promise<void> {
     if (this.polling || this.stopped || this.rateLimitActive()) {
       return;
+    }
+    const safety = Date.now() - this.lastSafetyPoll >= SAFETY_POLL_MS;
+    if (safety) {
+      this.lastSafetyPoll = Date.now();
     }
     this.polling = true;
     try {
@@ -249,7 +323,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
         if (this.stopped || this.rateLimitActive()) {
           break;
         }
-        await handler.poll();
+        if (safety || !this.isLive(handler.locationId)) {
+          await handler.poll();
+        }
       }
     } finally {
       this.polling = false;

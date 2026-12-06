@@ -8,6 +8,8 @@ import {
   clampSetpoint,
   currentHumidity,
   isActive,
+  mergeSettings,
+  mergeStatus,
   reconcileSettings,
   targetHumidity,
   type PendingWrites,
@@ -142,5 +144,34 @@ describe('reconcileSettings', () => {
     assert.equal(result.settings.mode, 'off');
     assert.equal(result.settings.humiditySetpoint, 45);
     assert.deepEqual(Object.keys(result.pending), ['humiditySetpoint']);
+  });
+
+  it('only lets a newer update refute fields it actually reports', () => {
+    const incoming = settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'on', humiditySetpoint: 48 });
+    const result = reconcileSettings(incoming, pending, now, ['humiditySetpoint']);
+    assert.equal(result.settings.mode, 'off');
+    assert.equal(result.settings.humiditySetpoint, 48);
+    assert.deepEqual(result.pending, pending);
+    assert.deepEqual(result.unapplied, []);
+  });
+});
+
+describe('merging push updates', () => {
+  it('changes only the fields an update carries', () => {
+    assert.deepEqual(mergeSettings(settings(), '2026-03-24T00:00:09.000Z', { humiditySetpoint: 48 }), {
+      asOf: '2026-03-24T00:00:09.000Z',
+      mode: 'on',
+      humiditySetpoint: 48,
+    });
+    assert.deepEqual(mergeStatus(status(), '2026-03-24T00:00:09.000Z', { isCompOn: true }), {
+      ...status(),
+      asOf: '2026-03-24T00:00:09.000Z',
+      isCompOn: true,
+    });
+  });
+
+  it('ignores updates older than the current state', () => {
+    assert.equal(mergeSettings(settings(), '2026-03-24T00:00:00.000Z', { mode: 'off' }), undefined);
+    assert.equal(mergeStatus(status(), '2026-03-24T00:00:00.000Z', { isCompOn: true }), undefined);
   });
 });

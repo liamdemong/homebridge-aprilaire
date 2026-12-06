@@ -3,8 +3,9 @@ import type { API, Logging, PlatformAccessory } from 'homebridge';
 
 import type { AprilAireAuthError } from '../../src/aprilaire/errors.js';
 import { parseDehumidifierSettings, parseDehumidifierStatus, parseDeviceInfo, parseHierarchy } from '../../src/aprilaire/parse.js';
+import type { LocationSocketListener, WebSocketLike } from '../../src/aprilaire/socket.js';
 import type { DehumidifierSettings, DehumidifierStatus, DeviceInfo, Hierarchy } from '../../src/aprilaire/types.js';
-import type { AprilAirePlatform, PlatformClient } from '../../src/platform.js';
+import type { AprilAirePlatform, LiveUpdates, PlatformClient } from '../../src/platform.js';
 import { deviceStatusPayload, hierarchyPayload, settingsPayload, statusPayload } from './fixtures.js';
 
 /** Typed as Homebridge's HAP so tests type-check against the version Homebridge pins. */
@@ -65,12 +66,68 @@ export function createAccessoryHost(staleAfterMs = 5 * 60_000) {
     Service: hap.Service,
     Characteristic: hap.Characteristic,
     staleAfterMs,
+    live: false,
+    isLive: () => host.live,
     handleAuthFailure: (err: AprilAireAuthError) => {
       authFailures.push(err);
     },
     handleRateLimit: () => undefined,
   };
-  return { platform: host as unknown as AprilAirePlatform, entries, authFailures };
+  return { platform: host as unknown as AprilAirePlatform, host, entries, authFailures };
+}
+
+export class FakeLiveUpdates implements LiveUpdates {
+  live = false;
+  started = false;
+  stopped = false;
+
+  constructor(readonly locationId: string, readonly locationName: string, readonly listener: LocationSocketListener) {}
+
+  start() {
+    this.started = true;
+  }
+
+  stop() {
+    this.stopped = true;
+    this.live = false;
+  }
+}
+
+/** A WebSocket the test drives by hand: `open()`, `receive()`, and `serverClose()` play the server's part. */
+export class FakeWebSocket implements WebSocketLike {
+  readonly sent: unknown[] = [];
+  closed = false;
+  private readonly listeners = new Map<string, Array<(event: never) => void>>();
+
+  addEventListener(type: string, listener: (event: never) => void): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data));
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  open(): void {
+    this.emit('open', {});
+  }
+
+  receive(data: unknown): void {
+    this.emit('message', { data: typeof data === 'string' ? data : JSON.stringify(data) });
+  }
+
+  serverClose(code = 1001, reason = 'Going away'): void {
+    this.emit('close', { code, reason });
+  }
+
+  private emit(type: string, event: object): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event as never);
+    }
+  }
 }
 
 export function createPlatformAccessory(name: string, deviceId: string): PlatformAccessory {
@@ -89,6 +146,7 @@ export class FakeClient implements PlatformClient {
   hierarchyError?: Error;
   writeError?: Error;
   writes: Array<[string, string, unknown]> = [];
+  reads: string[] = [];
 
   async getHierarchy() {
     if (this.hierarchyError) {
@@ -109,7 +167,8 @@ export class FakeClient implements PlatformClient {
     return settings;
   }
 
-  async getDehumidifierStatus() {
+  async getDehumidifierStatus(deviceId: string) {
+    this.reads.push(deviceId);
     return this.status;
   }
 

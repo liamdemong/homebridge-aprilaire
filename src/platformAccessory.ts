@@ -2,12 +2,22 @@ import type { CharacteristicValue, Logging, PlatformAccessory, Service } from 'h
 
 import type { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
-import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN, type DehumidifierSettings, type DehumidifierStatus } from './aprilaire/types.js';
+import {
+  HUMIDITY_SETPOINT_MAX,
+  HUMIDITY_SETPOINT_MIN,
+  type DehumidifierSettings,
+  type DehumidifierStatus,
+  type DeviceUpdate,
+} from './aprilaire/types.js';
 import {
   activity,
   capabilities,
   currentHumidity,
   isActive,
+  isNewer,
+  mergeSettings,
+  mergeStatus,
+  PENDING_FIELDS,
   PENDING_WRITE_TIMEOUT_MS,
   reconcileSettings,
   targetHumidity,
@@ -21,6 +31,7 @@ export type DehumidifierApi = Pick<AprilAireClient, 'getDehumidifierSettings' | 
 
 export interface DehumidifierContext {
   deviceId: string;
+  locationId: string;
   displayName: string;
   access: string;
   model: string;
@@ -33,10 +44,12 @@ export interface DehumidifierSnapshot {
 }
 
 const CONFIRM_DELAYS_MS = [6_000, PENDING_WRITE_TIMEOUT_MS + 1_000];
+const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1_000];
 
 /**
  * One AprilAire dehumidifier exposed as a HomeKit HumidifierDehumidifier.
- * HomeKit reads are answered from the last poll; writes are applied optimistically and confirmed by later polls.
+ * HomeKit reads are answered from the last push update or poll. Writes are applied optimistically and confirmed by
+ * a push update, or by a later poll when none arrives in time.
  */
 export class AprilAireDehumidifierAccessory {
   private readonly service: Service;
@@ -45,12 +58,17 @@ export class AprilAireDehumidifierAccessory {
   private readonly device: DehumidifierContext;
   private readonly log: Logging;
 
+  /** Settings as last reported by the cloud. */
+  private reported: DehumidifierSettings;
+  /** `reported` with in-flight writes applied; this is what HomeKit sees. */
   private settings: DehumidifierSettings;
   private status: DehumidifierStatus;
   private pending: PendingWrites = {};
   private lastUpdated = Date.now();
   private pollFailing = false;
   private confirmTimers: NodeJS.Timeout[] = [];
+  private offlineSince?: string;
+  private connectivityChangedAt = '';
 
   constructor(
     private readonly platform: AprilAirePlatform,
@@ -61,6 +79,7 @@ export class AprilAireDehumidifierAccessory {
     const { Characteristic, Service } = platform;
     this.log = platform.log;
     this.device = accessory.context.device as DehumidifierContext;
+    this.reported = initial.settings;
     this.settings = initial.settings;
     this.status = initial.status;
     this.capabilities = capabilities(this.device.access, this.settings, this.status);
@@ -133,6 +152,10 @@ export class AprilAireDehumidifierAccessory {
     return this.device.deviceId;
   }
 
+  get locationId(): string {
+    return this.device.locationId;
+  }
+
   /** Reads settings and status from the cloud. Never throws; failures are logged and reported to the platform. */
   async poll(): Promise<void> {
     try {
@@ -166,16 +189,72 @@ export class AprilAireDehumidifierAccessory {
     }
   }
 
+  /** Applies a full read of settings and status. Either part is ignored if a newer push update already arrived. */
   applySnapshot(snapshot: DehumidifierSnapshot): void {
-    const result = reconcileSettings(snapshot.settings, this.pending, Date.now());
+    this.update(
+      isNewer(this.reported.asOf, snapshot.settings.asOf) ? undefined : snapshot.settings,
+      PENDING_FIELDS,
+      isNewer(this.status.asOf, snapshot.status.asOf) ? undefined : snapshot.status,
+    );
+  }
+
+  /** Applies a push update, which only carries the fields that changed. */
+  applyUpdate(update: DeviceUpdate): void {
+    switch (update.type) {
+    case 'settings':
+      this.update(mergeSettings(this.reported, update.asOf, update.settings), Object.keys(update.settings) as PendingField[], undefined);
+      return;
+    case 'status':
+      this.update(undefined, [], mergeStatus(this.status, update.asOf, update.status));
+      return;
+    case 'offline':
+      this.applyConnectivity(update.occurred, update.rescinded);
+      return;
+    }
+  }
+
+  private update(settings: DehumidifierSettings | undefined, observed: readonly PendingField[], status: DehumidifierStatus | undefined): void {
+    if (settings) {
+      this.reported = settings;
+    }
+    if (status) {
+      this.status = status;
+    }
+    const result = reconcileSettings(this.reported, this.pending, Date.now(), settings ? observed : []);
     for (const field of result.unapplied) {
       this.log.warn(`${this.device.displayName}: the dehumidifier did not apply the ${field} change; showing its reported value instead`);
     }
     this.pending = result.pending;
     this.settings = result.settings;
-    this.status = snapshot.status;
     this.lastUpdated = Date.now();
+    if (!this.hasPendingWrites()) {
+      this.clearConfirmTimers();
+    }
+    if (this.offlineSince !== undefined && (isNewer(this.reported.asOf, this.offlineSince) || isNewer(this.status.asOf, this.offlineSince))) {
+      this.setOnline();
+    }
     this.pushCharacteristics();
+  }
+
+  private applyConnectivity(occurred: string, rescinded: string | undefined): void {
+    const changedAt = rescinded ?? occurred;
+    if (isNewer(this.connectivityChangedAt, changedAt)) {
+      return;
+    }
+    this.connectivityChangedAt = changedAt;
+    if (rescinded !== undefined) {
+      this.setOnline();
+    } else if (this.offlineSince === undefined) {
+      this.offlineSince = occurred;
+      this.log.warn(`${this.device.displayName}: AprilAire reports the dehumidifier is offline`);
+    }
+  }
+
+  private setOnline(): void {
+    if (this.offlineSince !== undefined) {
+      this.offlineSince = undefined;
+      this.log.info(`${this.device.displayName}: the dehumidifier is back online`);
+    }
   }
 
   dispose(): void {
@@ -224,8 +303,10 @@ export class AprilAireDehumidifierAccessory {
     return this.status.filterService?.needsService ? FilterChangeIndication.CHANGE_FILTER : FilterChangeIndication.FILTER_OK;
   }
 
+  /** While live updates are connected, silence means nothing changed, so the last value is still current. */
   private assertFresh(): void {
-    if (Date.now() - this.lastUpdated > this.platform.staleAfterMs) {
+    const stale = !this.platform.isLive(this.device.locationId) && Date.now() - this.lastUpdated > this.platform.staleAfterMs;
+    if (stale || this.offlineSince !== undefined) {
       const { HapStatusError, HAPStatus } = this.platform.api.hap;
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
@@ -295,7 +376,7 @@ export class AprilAireDehumidifierAccessory {
     const previousPending = this.pending[field];
     this.pending = {
       ...this.pending,
-      [field]: { value, baseAsOf: this.settings.asOf, deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS },
+      [field]: { value, baseAsOf: this.reported.asOf, deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS },
     };
     this.settings = { ...this.settings, [field]: value };
     this.pushCharacteristics();
@@ -320,9 +401,18 @@ export class AprilAireDehumidifierAccessory {
     this.scheduleConfirm();
   }
 
+  /** With live updates the device's own report confirms the write, so only poll if it has not arrived by the deadline. */
   private scheduleConfirm(): void {
     this.clearConfirmTimers();
-    this.confirmTimers = CONFIRM_DELAYS_MS.map((delay) => setTimeout(() => void this.poll(), delay));
+    if (!this.hasPendingWrites()) {
+      return;
+    }
+    const delays = this.platform.isLive(this.device.locationId) ? LIVE_CONFIRM_DELAYS_MS : CONFIRM_DELAYS_MS;
+    this.confirmTimers = delays.map((delay) => setTimeout(() => void this.poll(), delay));
+  }
+
+  private hasPendingWrites(): boolean {
+    return Object.values(this.pending).some((write) => write !== undefined);
   }
 
   private clearConfirmTimers(): void {

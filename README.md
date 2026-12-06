@@ -28,7 +28,9 @@ Controls only appear when the AprilAire cloud reports them for your unit:
 - A unit that does not report a mode shows its sensors but cannot be turned on or off from HomeKit.
 - A unit shared with you without **manage** access is read-only.
 
-Changes from HomeKit show up on the unit about 5 seconds later. The plugin reads state from the cloud every 2 minutes by default.
+Changes from HomeKit show up on the unit about 5 seconds later.
+
+The plugin subscribes to the same live updates the app uses, so changes made on the unit or in the app appear in HomeKit within seconds. It still reads every dehumidifier once every 15 minutes in case an update was missed. If live updates disconnect, it reads every 2 minutes until they reconnect. When AprilAire reports a unit as offline, HomeKit shows it as **No Response**.
 
 ## Requirements
 
@@ -79,9 +81,10 @@ This builds the plugin, links it, and starts Homebridge in debug mode with `./te
 
 - `src/aprilaire/auth.ts` signs in with AWS Cognito (SRP) and refreshes tokens.
 - `src/aprilaire/client.ts` calls the `device.aprilaire.io` REST API.
-- `src/aprilaire/parse.ts` and `src/aprilaire/types.ts` turn API responses into typed state.
-- `src/dehumidifierState.ts` maps that state to HomeKit values and reconciles in-flight writes.
-- `src/platform.ts` discovers dehumidifiers and runs the polling loop.
+- `src/aprilaire/socket.ts` keeps a `socket.aprilaire.io` live-update subscription for each location.
+- `src/aprilaire/parse.ts` and `src/aprilaire/types.ts` turn API responses and live updates into typed state.
+- `src/dehumidifierState.ts` maps that state to HomeKit values, merges partial live updates, and reconciles in-flight writes.
+- `src/platform.ts` discovers dehumidifiers, routes live updates, and polls as a fallback.
 - `src/platformAccessory.ts` exposes each dehumidifier to HomeKit.
 
 ## Credits

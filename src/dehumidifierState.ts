@@ -2,7 +2,9 @@ import {
   HUMIDITY_SETPOINT_MAX,
   HUMIDITY_SETPOINT_MIN,
   type DehumidifierSettings,
+  type DehumidifierSettingsUpdate,
   type DehumidifierStatus,
+  type DehumidifierStatusUpdate,
 } from './aprilaire/types.js';
 
 export type Activity = 'inactive' | 'idle' | 'dehumidifying';
@@ -62,6 +64,8 @@ export const PENDING_WRITE_TIMEOUT_MS = 30_000;
 
 export type PendingField = 'mode' | 'humiditySetpoint';
 
+export const PENDING_FIELDS: readonly PendingField[] = ['mode', 'humiditySetpoint'];
+
 export interface PendingWrite<T> {
   value: T;
   /** Settings `asOf` when the write was sent; only a strictly newer snapshot can confirm or refute it. */
@@ -79,17 +83,38 @@ export interface Reconciled {
   unapplied: PendingField[];
 }
 
-function isNewer(asOf: string, than: string): boolean {
+export function isNewer(asOf: string, than: string): boolean {
   const a = Date.parse(asOf);
   const b = Date.parse(than);
   return Number.isFinite(a) && Number.isFinite(b) && a > b;
 }
 
+/** Returns `undefined` when the update is older than `current`, e.g. a push that arrived after a newer poll. */
+export function mergeSettings(current: DehumidifierSettings, asOf: string, update: DehumidifierSettingsUpdate): DehumidifierSettings | undefined {
+  if (isNewer(current.asOf, asOf)) {
+    return undefined;
+  }
+  return { ...current, ...update, asOf: asOf || current.asOf };
+}
+
+export function mergeStatus(current: DehumidifierStatus, asOf: string, update: DehumidifierStatusUpdate): DehumidifierStatus | undefined {
+  if (isNewer(current.asOf, asOf)) {
+    return undefined;
+  }
+  return { ...current, ...update, asOf: asOf || current.asOf };
+}
+
 /**
- * The cloud accepts a PATCH immediately but the unit applies it a few seconds later, so a poll right after a
+ * The cloud accepts a PATCH immediately but the unit applies it a few seconds later, so a read right after a
  * write usually still shows the old value. Keep the written value until a newer snapshot or the deadline decides.
+ * Only fields in `observed` can refute a write: a push update that changes one field says nothing about the other.
  */
-export function reconcileSettings(incoming: DehumidifierSettings, pending: PendingWrites, now: number): Reconciled {
+export function reconcileSettings(
+  incoming: DehumidifierSettings,
+  pending: PendingWrites,
+  now: number,
+  observed: readonly PendingField[] = PENDING_FIELDS,
+): Reconciled {
   const settings: DehumidifierSettings = { ...incoming };
   const stillPending: PendingWrites = {};
   const unapplied: PendingField[] = [];
@@ -99,7 +124,7 @@ export function reconcileSettings(incoming: DehumidifierSettings, pending: Pendi
     if (write === undefined || incoming[field] === write.value) {
       return;
     }
-    if (isNewer(incoming.asOf, write.baseAsOf) || now >= write.deadline) {
+    if ((observed.includes(field) && isNewer(incoming.asOf, write.baseAsOf)) || now >= write.deadline) {
       unapplied.push(field);
       return;
     }

@@ -39,6 +39,7 @@ function setUp(options: { access?: string; settings?: DehumidifierSettings; stat
   const accessory = createPlatformAccessory('Basement Dehumidifier', 'dehum-001');
   const device: DehumidifierContext = {
     deviceId: 'dehum-001',
+    locationId: 'location-001',
     displayName: 'Basement Dehumidifier',
     access: options.access ?? 'manage',
     model: 'E100W',
@@ -196,6 +197,90 @@ describe('AprilAireDehumidifierAccessory', () => {
     client.settings.set('dehum-001', settings());
     await handler.poll();
     assert.ok(entries.some((e) => e.level === 'info' && e.message.includes('reconnected')));
+  });
+
+  it('applies push updates without touching fields they leave out', () => {
+    const { handler, service } = setUp();
+
+    handler.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:09.000Z', status: { isCompOn: true } });
+    assert.equal(
+      service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState).value,
+      Characteristic.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
+    );
+    assert.equal(service.getCharacteristic(Characteristic.CurrentRelativeHumidity).value, 49);
+
+    handler.applyUpdate({ type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:09.000Z', settings: { humiditySetpoint: 47 } });
+    assert.equal(service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold).value, 47);
+    assert.equal(service.getCharacteristic(Characteristic.Active).value, Characteristic.Active.ACTIVE);
+  });
+
+  it('ignores a poll result older than a push update', () => {
+    const { handler, service } = setUp();
+    handler.applyUpdate({ type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:09.000Z', settings: { humiditySetpoint: 47 } });
+
+    handler.applySnapshot({ settings: settings(), status: status() });
+    assert.equal(service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold).value, 47);
+  });
+
+  it('confirms a write from a push update and skips the confirmation polls', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, entries, handler, host, service } = setUp();
+    host.live = true;
+    const active = service.getCharacteristic(Characteristic.Active);
+
+    await active.handleSetRequest(Characteristic.Active.INACTIVE);
+    handler.applyUpdate({ type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:09.000Z', settings: { humiditySetpoint: 52 } });
+    assert.equal(active.value, Characteristic.Active.INACTIVE, 'an update without the mode says nothing about the mode write');
+
+    handler.applyUpdate({ type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:10.000Z', settings: { mode: 'off' } });
+    mock.timers.tick(60_000);
+    assert.equal(active.value, Characteristic.Active.INACTIVE);
+    assert.deepEqual(client.reads, []);
+    assert.ok(!entries.some((e) => e.level === 'warn'));
+  });
+
+  it('polls to confirm a write when no push update arrives', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, host, service } = setUp();
+    host.live = true;
+
+    await service.getCharacteristic(Characteristic.Active).handleSetRequest(Characteristic.Active.INACTIVE);
+    mock.timers.tick(30_000);
+    assert.deepEqual(client.reads, []);
+    mock.timers.tick(1_000);
+    assert.deepEqual(client.reads, ['dehum-001']);
+  });
+
+  it('reports no response while AprilAire says the unit is offline', async () => {
+    const { entries, handler, service } = setUp();
+    const humidity = service.getCharacteristic(Characteristic.CurrentRelativeHumidity);
+
+    handler.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z' });
+    await assert.rejects(humidity.handleGetRequest(), (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    assert.ok(entries.some((e) => e.level === 'warn' && e.message.includes('offline')));
+
+    handler.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z', rescinded: '2026-03-24T00:06:00.000Z' });
+    assert.equal(await humidity.handleGetRequest(), 49);
+  });
+
+  it('treats newer data from the unit as back online', async () => {
+    const { handler, service } = setUp();
+    handler.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z' });
+
+    handler.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: '2026-03-24T00:04:00.000Z', status: { isCompOn: false } });
+    await assert.rejects(service.getCharacteristic(Characteristic.CurrentRelativeHumidity).handleGetRequest());
+
+    handler.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: '2026-03-24T00:07:00.000Z', status: { isCompOn: false } });
+    assert.equal(await service.getCharacteristic(Characteristic.CurrentRelativeHumidity).handleGetRequest(), 49);
+  });
+
+  it('stays responsive without updates while live updates are connected', async () => {
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    const { host, service } = setUp({ staleAfterMs: 60_000 });
+    host.live = true;
+
+    mock.timers.tick(60 * 60_000);
+    assert.equal(await service.getCharacteristic(Characteristic.CurrentRelativeHumidity).handleGetRequest(), 49);
   });
 
   it('reports no response once the last successful poll is too old', async () => {

@@ -1,11 +1,15 @@
 import type {
   DehumidifierSettings,
+  DehumidifierSettingsUpdate,
   DehumidifierStatus,
+  DehumidifierStatusUpdate,
   DeviceInfo,
   DeviceRef,
   FilterService,
   Hierarchy,
   HumiditySensor,
+  SocketFrame,
+  SocketUpdate,
 } from './types.js';
 
 type Json = Record<string, unknown>;
@@ -107,6 +111,12 @@ function parseFilterService(data: unknown): FilterService | undefined {
   return { needsService: data.needsService, remaining: asNumber(data.remaining) };
 }
 
+function parseHumiditySensors(data: unknown): HumiditySensor[] {
+  return asArray(data)
+    .map(parseHumiditySensor)
+    .filter((sensor): sensor is HumiditySensor => sensor !== undefined);
+}
+
 export function parseDehumidifierStatus(data: unknown): DehumidifierStatus {
   const body = asObject(data);
   return {
@@ -114,9 +124,106 @@ export function parseDehumidifierStatus(data: unknown): DehumidifierStatus {
     equipmentStatus: asString(body.equipmentStatus),
     isCompOn: body.isCompOn === true,
     isDehumFanOn: body.isDehumFanOn === true,
-    humSensors: asArray(body.humSensors)
-      .map(parseHumiditySensor)
-      .filter((sensor): sensor is HumiditySensor => sensor !== undefined),
+    humSensors: parseHumiditySensors(body.humSensors),
     filterService: parseFilterService(body.filterService),
+  };
+}
+
+function parseSettingsUpdate(body: Json): DehumidifierSettingsUpdate | undefined {
+  const settings = parseDehumidifierSettings(body);
+  if (settings === undefined) {
+    return undefined;
+  }
+  const update: DehumidifierSettingsUpdate = {};
+  if (settings.mode !== undefined) {
+    update.mode = settings.mode;
+  }
+  if (settings.humiditySetpoint !== undefined) {
+    update.humiditySetpoint = settings.humiditySetpoint;
+  }
+  return update;
+}
+
+function parseStatusUpdate(body: Json): DehumidifierStatusUpdate {
+  const update: DehumidifierStatusUpdate = {};
+  if (typeof body.equipmentStatus === 'string') {
+    update.equipmentStatus = body.equipmentStatus;
+  }
+  if (typeof body.isCompOn === 'boolean') {
+    update.isCompOn = body.isCompOn;
+  }
+  if (typeof body.isDehumFanOn === 'boolean') {
+    update.isDehumFanOn = body.isDehumFanOn;
+  }
+  if (Array.isArray(body.humSensors)) {
+    update.humSensors = parseHumiditySensors(body.humSensors);
+  }
+  const filterService = parseFilterService(body.filterService);
+  if (filterService !== undefined) {
+    update.filterService = filterService;
+  }
+  return update;
+}
+
+/** Returns `undefined` for message types this plugin does not use, such as thermostat status. */
+export function parseSocketUpdate(data: unknown): SocketUpdate | undefined {
+  const body = asObject(data);
+  if (body._type === 'RefreshEvent') {
+    return { type: 'refresh' };
+  }
+  const deviceId = asString(body.deviceId);
+  if (!deviceId) {
+    return undefined;
+  }
+  const asOf = asString(body.asOf);
+  switch (body._type) {
+  case 'DeviceSettings': {
+    const settings = parseSettingsUpdate(body);
+    return settings && { type: 'settings', deviceId, asOf, settings };
+  }
+  case 'DehumidifierStatus':
+    return { type: 'status', deviceId, asOf, status: parseStatusUpdate(body) };
+  case 'DeviceEvent': {
+    const occurred = asString(body.occurred);
+    if (body.type !== 'offline' || !occurred) {
+      return undefined;
+    }
+    const rescinded = asString(body.rescinded);
+    return rescinded ? { type: 'offline', deviceId, occurred, rescinded } : { type: 'offline', deviceId, occurred };
+  }
+  default:
+    return undefined;
+  }
+}
+
+export function parseSocketFrame(text: string): SocketFrame {
+  const trimmed = text.trim();
+  if (trimmed === 'pong' || trimmed === '"pong"') {
+    return { kind: 'pong' };
+  }
+  if (trimmed === 'ok' || trimmed === '"ok"' || trimmed === '"Subscribed"') {
+    return { kind: 'subscribed' };
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(trimmed);
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (isObject(data)) {
+    if (data.message === 'Forbidden') {
+      return { kind: 'forbidden' };
+    }
+    if (data.message === 'Subscribed') {
+      return { kind: 'subscribed' };
+    }
+    data = [data];
+  }
+  if (!Array.isArray(data)) {
+    return { kind: 'invalid' };
+  }
+  return {
+    kind: 'updates',
+    updates: data.map(parseSocketUpdate).filter((update): update is SocketUpdate => update !== undefined),
   };
 }

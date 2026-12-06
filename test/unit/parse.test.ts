@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { parseDehumidifierSettings, parseDehumidifierStatus, parseDeviceInfo, parseHierarchy } from '../../src/aprilaire/parse.js';
+import {
+  parseDehumidifierSettings,
+  parseDehumidifierStatus,
+  parseDeviceInfo,
+  parseHierarchy,
+  parseSocketFrame,
+} from '../../src/aprilaire/parse.js';
 import {
   deviceStatusPayload,
   externalSettingsPayload,
   hierarchyPayload,
+  initialSocketBatch,
   settingsPayload,
   statusPayload,
   thermostatSettingsPayload,
@@ -65,6 +72,58 @@ describe('parseDehumidifierStatus', () => {
     }));
     assert.deepEqual(status.humSensors, [{ uid: 2, reading: 55, isControlling: false, status: 'reporting' }]);
     assert.equal(status.filterService, undefined);
+  });
+});
+
+describe('parseSocketFrame', () => {
+  it('recognizes acknowledgements', () => {
+    assert.deepEqual(parseSocketFrame('pong'), { kind: 'pong' });
+    assert.deepEqual(parseSocketFrame('"Subscribed"'), { kind: 'subscribed' });
+    assert.deepEqual(parseSocketFrame('{"message":"Subscribed"}'), { kind: 'subscribed' });
+    assert.deepEqual(parseSocketFrame('{"message":"Forbidden","connectionId":"abc"}'), { kind: 'forbidden' });
+    assert.deepEqual(parseSocketFrame('not json'), { kind: 'invalid' });
+    assert.deepEqual(parseSocketFrame('42'), { kind: 'invalid' });
+  });
+
+  it('reads only the fields each update carries', () => {
+    assert.deepEqual(parseSocketFrame(JSON.stringify(initialSocketBatch())), {
+      kind: 'updates',
+      updates: [
+        { type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:01.000Z', settings: { mode: 'on', humiditySetpoint: 52 } },
+        {
+          type: 'status',
+          deviceId: 'dehum-001',
+          asOf: '2026-03-24T00:00:03.000Z',
+          status: { equipmentStatus: 'inactive', humSensors: [{ uid: 1, reading: 49, isControlling: true, status: 'reporting' }] },
+        },
+      ],
+    });
+  });
+
+  it('accepts an empty batch and a single update object', () => {
+    assert.deepEqual(parseSocketFrame('[]'), { kind: 'updates', updates: [] });
+    assert.deepEqual(parseSocketFrame(JSON.stringify(settingsPayload({ humiditySetpoint: 48, mode: undefined }))), {
+      kind: 'updates',
+      updates: [{ type: 'settings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:01.000Z', settings: { humiditySetpoint: 48 } }],
+    });
+  });
+
+  it('reads offline events and refresh requests and skips other devices', () => {
+    const frame = parseSocketFrame(JSON.stringify([
+      { _type: 'DeviceEvent', deviceId: 'dehum-001', type: 'offline', occurred: '2026-03-24T00:05:00.000Z' },
+      { _type: 'DeviceEvent', deviceId: 'dehum-001', type: 'offline', occurred: '2026-03-24T00:05:00.000Z', rescinded: '2026-03-24T00:06:00.000Z' },
+      { _type: 'RefreshEvent' },
+      thermostatSettingsPayload(),
+      { _type: 'ThermostatStatus', deviceId: 'stat-001', asOf: '2026-03-24T00:00:03.000Z' },
+    ]));
+    assert.deepEqual(frame, {
+      kind: 'updates',
+      updates: [
+        { type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z' },
+        { type: 'offline', deviceId: 'dehum-001', occurred: '2026-03-24T00:05:00.000Z', rescinded: '2026-03-24T00:06:00.000Z' },
+        { type: 'refresh' },
+      ],
+    });
   });
 });
 

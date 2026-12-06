@@ -1,4 +1,5 @@
 export const DEVICE_API_BASE = 'https://device.aprilaire.io';
+export const SOCKET_URL = 'wss://socket.aprilaire.io/';
 export const COGNITO_USER_POOL_ID = 'us-west-2_skfkpmVv6';
 export const COGNITO_CLIENT_ID = '3aiakr6qdoqtajv7qgtapecerg';
 
@@ -57,3 +58,23 @@ export interface DehumidifierSettingsPatch {
   mode?: 'on' | 'off';
   humiditySetpoint?: number;
 }
+
+/** Push messages only carry the fields that changed; absent fields keep their previous value. */
+export type DehumidifierSettingsUpdate = Partial<Pick<DehumidifierSettings, 'mode' | 'humiditySetpoint'>>;
+export type DehumidifierStatusUpdate = Partial<Omit<DehumidifierStatus, 'asOf'>>;
+
+export type DeviceUpdate =
+  | { type: 'settings'; deviceId: string; asOf: string; settings: DehumidifierSettingsUpdate }
+  | { type: 'status'; deviceId: string; asOf: string; status: DehumidifierStatusUpdate }
+  /** The device went offline at `occurred`; `rescinded` is set once it is back. */
+  | { type: 'offline'; deviceId: string; occurred: string; rescinded?: string };
+
+/** `refresh` asks clients to read the hierarchy again, e.g. after a device is added or renamed. */
+export type SocketUpdate = DeviceUpdate | { type: 'refresh' };
+
+export type SocketFrame =
+  | { kind: 'pong' }
+  | { kind: 'subscribed' }
+  | { kind: 'forbidden' }
+  | { kind: 'updates'; updates: SocketUpdate[] }
+  | { kind: 'invalid' };
