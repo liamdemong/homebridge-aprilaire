@@ -20,6 +20,10 @@ afterEach(() => {
   mock.timers.reset();
 });
 
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function settings(overrides: Partial<DehumidifierSettings> = {}): DehumidifierSettings {
   return { asOf: '2026-03-24T00:00:01.000Z', mode: 'on', humiditySetpoint: 52, ...overrides };
 }
@@ -163,7 +167,7 @@ describe('AprilAireDehumidifierAccessory', () => {
   });
 
   it('sets the humidity target', async () => {
-    const { client, service } = setUp();
+    const { client, entries, service } = setUp();
     const threshold = service.getCharacteristic(
       Characteristic.RelativeHumidityDehumidifierThreshold,
     );
@@ -171,9 +175,14 @@ describe('AprilAireDehumidifierAccessory', () => {
     await threshold.handleSetRequest(45);
     assert.deepEqual(client.writes, [['dehum-001', 'humiditySetpoint', 45]]);
     assert.equal(threshold.value, 45);
+    assert.ok(
+      entries.some(
+        (e) => e.level === 'info' && e.message.includes('HomeKit asked to set the humidity target'),
+      ),
+    );
   });
 
-  it('restores the previous value and reports no response when a write fails', async () => {
+  it('restores the previous value and reports no response when a humidity target write fails', async () => {
     const { client, entries, service } = setUp();
     client.writeError = new AprilAireRequestError('HTTP 500', 500);
     const threshold = service.getCharacteristic(
@@ -185,7 +194,65 @@ describe('AprilAireDehumidifierAccessory', () => {
       (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
     );
     assert.equal(threshold.value, 52);
+    assert.ok(entries.some((e) => e.level === 'error' && e.message.includes('humiditySetpoint')));
+  });
+
+  it('restores the previous value and reports no response when a power write fails', async () => {
+    const { client, entries, service } = setUp();
+    client.writeError = new AprilAireRequestError('HTTP 500', 500);
+    const active = service.getCharacteristic(Characteristic.Active);
+
+    await assert.rejects(
+      active.handleSetRequest(Characteristic.Active.INACTIVE),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
+    assert.equal(active.value, Characteristic.Active.ACTIVE);
     assert.ok(entries.some((e) => e.level === 'error'));
+  });
+
+  it('keeps a newer humidity target when an earlier write fails, and sends them in order', async () => {
+    const { client, service } = setUp();
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    let release!: () => void;
+    client.writeGate = new Promise((resolve) => (release = resolve));
+    client.writeErrors = [new AprilAireRequestError('HTTP 500', 500)];
+
+    const first = threshold.handleSetRequest(45);
+    const second = threshold.handleSetRequest(47);
+    await flush();
+    assert.deepEqual(
+      client.writes.map(([, , value]) => value),
+      [45],
+      'the second write waits for the first',
+    );
+
+    release();
+    await assert.rejects(first, (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    await second;
+    assert.deepEqual(
+      client.writes.map(([, , value]) => value),
+      [45, 47],
+    );
+    assert.equal(threshold.value, 47);
+  });
+
+  it('does not fall back to an earlier write that also failed', async () => {
+    const { client, service } = setUp();
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    let release!: () => void;
+    client.writeGate = new Promise((resolve) => (release = resolve));
+    client.writeError = new AprilAireRequestError('HTTP 500', 500);
+
+    const first = threshold.handleSetRequest(45);
+    const second = threshold.handleSetRequest(47);
+    release();
+    await assert.rejects(first);
+    await assert.rejects(second);
+    assert.equal(threshold.value, 52);
   });
 
   it('hands sign-in failures during a write to the platform', async () => {

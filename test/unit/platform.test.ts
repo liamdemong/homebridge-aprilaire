@@ -12,7 +12,7 @@ import {
   hap,
 } from './fakeHomebridge.js';
 
-const { Characteristic, Service, Perms } = hap;
+const { Characteristic, Service, Perms, HAPStatus } = hap;
 
 const platforms: AprilAirePlatform[] = [];
 
@@ -76,7 +76,8 @@ describe('AprilAirePlatform', () => {
     ]);
   });
 
-  it('restores cached accessories and removes ones no longer on the account', async () => {
+  it('restores cached accessories and removes ones still missing five minutes later', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
     const { platform, registered, unregistered } = setUp();
     const cached = createPlatformAccessory('Old Name', 'dehum-001');
     cached.context.device = { deviceId: 'dehum-001', displayName: 'Old Name' };
@@ -91,12 +92,193 @@ describe('AprilAirePlatform', () => {
       registered.map((a) => a.context.device.deviceId),
       ['dehum-002'],
     );
+    assert.equal(unregistered.length, 0, 'one read is not enough to remove an accessory');
+    assert.equal(cached.context.device.displayName, 'Old Name');
+    assert.equal(cached.context.device.model, 'E100W');
+
+    mock.timers.tick(5 * 60_000);
+    await settle();
     assert.deepEqual(
       unregistered.map((a) => a.context.device.deviceId),
       ['dehum-gone'],
     );
-    assert.equal(cached.context.device.displayName, 'Old Name');
-    assert.equal(cached.context.device.model, 'E100W');
+  });
+
+  it('keeps accessories when the account briefly comes back empty', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    const client = new FakeClient();
+    const { platform, unregistered } = setUp(client);
+    await platform.discoverDevices();
+
+    const devices = client.hierarchy.devices;
+    client.hierarchy = { devices: [] };
+    mock.timers.tick(10_000);
+    await platform.discoverDevices();
+    assert.deepEqual(unregistered, []);
+
+    client.hierarchy = { devices };
+    mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.deepEqual(unregistered, []);
+    assert.equal(platform.accessories.size, 2);
+  });
+
+  it('keeps a cached accessory that reads as not a dehumidifier once', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    const client = new FakeClient();
+    client.settings.set('dehum-002', undefined);
+    const { platform, unregistered } = setUp(client);
+    const cached = createPlatformAccessory('Crawlspace Dehumidifier', 'dehum-002');
+    cached.context.device = { deviceId: 'dehum-002', displayName: 'Crawlspace Dehumidifier' };
+    platform.configureAccessory(cached);
+
+    await platform.discoverDevices();
+    assert.deepEqual(unregistered, []);
+
+    client.settings.set('dehum-002', client.settings.get('dehum-001'));
+    mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.deepEqual(unregistered, []);
+    assert.equal(
+      await cached
+        .getService(Service.HumidifierDehumidifier)!
+        .getCharacteristic(Characteristic.Active)
+        .handleGetRequest(),
+      Characteristic.Active.ACTIVE,
+    );
+  });
+
+  it('answers no response for cached accessories until the cloud has been read', async () => {
+    const client = new FakeClient();
+    client.hierarchyError = new AprilAireRequestError('fetch failed');
+    const { platform } = setUp(client);
+    const cached = createPlatformAccessory('Basement Dehumidifier', 'dehum-001');
+    cached.context.device = { deviceId: 'dehum-001', displayName: 'Basement Dehumidifier' };
+    const service = cached.addService(Service.HumidifierDehumidifier);
+    const active = service.getCharacteristic(Characteristic.Active);
+    active.updateValue(Characteristic.Active.ACTIVE);
+
+    platform.configureAccessory(cached);
+    await platform.discoverDevices();
+
+    assert.equal(active.statusCode, HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    await assert.rejects(
+      active.handleGetRequest(),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
+    await assert.rejects(
+      active.handleSetRequest(Characteristic.Active.INACTIVE),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
+    assert.deepEqual(client.writes, []);
+
+    client.hierarchyError = undefined;
+    await platform.discoverDevices();
+    assert.equal(active.statusCode, HAPStatus.SUCCESS);
+    await active.handleSetRequest(Characteristic.Active.INACTIVE);
+    assert.deepEqual(client.writes, [['dehum-001', 'mode', 'off']]);
+  });
+
+  it('does not read devices it already handles again', async () => {
+    const { client, platform } = setUp();
+    await platform.discoverDevices();
+    assert.deepEqual(client.settingsReads, ['dehum-001', 'stat-001', 'dehum-002']);
+    client.settingsReads = [];
+    client.infoReads = [];
+    client.reads = [];
+
+    await platform.discoverDevices();
+    assert.deepEqual(client.settingsReads, []);
+    assert.deepEqual(client.infoReads, []);
+    assert.deepEqual(client.reads, []);
+  });
+
+  it('sets the accessory up again when its access changes', async () => {
+    const { client, platform, registered } = setUp();
+    await platform.discoverDevices();
+    const active = registered[1]
+      .getService(Service.HumidifierDehumidifier)!
+      .getCharacteristic(Characteristic.Active);
+    assert.ok(!active.props.perms.includes(Perms.PAIRED_WRITE));
+
+    client.hierarchy = {
+      devices: client.hierarchy.devices.map((device) =>
+        device.deviceId === 'dehum-002' ? { ...device, access: 'manage' } : device,
+      ),
+    };
+    await platform.discoverDevices();
+
+    assert.ok(active.props.perms.includes(Perms.PAIRED_WRITE));
+    assert.equal(registered[1].context.device.access, 'manage');
+    assert.equal(registered.length, 2);
+  });
+
+  it('reads the device list again when asked during a discovery', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient();
+    let release!: () => void;
+    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    const { platform } = setUp(client);
+
+    const first = platform.discoverDevices();
+    await platform.discoverDevices();
+    release();
+    await first;
+    client.hierarchyGate = undefined;
+    assert.equal(client.hierarchyReads, 1);
+
+    mock.timers.tick(5_000);
+    await settle();
+    assert.equal(client.hierarchyReads, 2);
+  });
+
+  it('does not add accessories after being stopped during a discovery', async () => {
+    const client = new FakeClient();
+    let release!: () => void;
+    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    const { platform, registered, sockets } = setUp(client);
+
+    const discovery = platform.discoverDevices();
+    platform.stop();
+    release();
+    await discovery;
+
+    assert.deepEqual(registered, []);
+    assert.deepEqual(sockets, []);
+  });
+
+  it('backs off retries while AprilAire is unreachable and warns once', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient();
+    client.hierarchyError = new AprilAireRequestError('fetch failed');
+    const { entries, platform } = setUp(client);
+
+    await platform.discoverDevices();
+    mock.timers.tick(60_000);
+    await settle();
+    assert.equal(client.hierarchyReads, 2);
+
+    mock.timers.tick(119_999);
+    await settle();
+    assert.equal(client.hierarchyReads, 2);
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(client.hierarchyReads, 3);
+    assert.equal(entries.filter((e) => e.level === 'warn').length, 1);
+  });
+
+  it('waits out a rate limit before reading the device list', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient();
+    client.rateLimitMs = 30_000;
+    const { platform } = setUp(client);
+
+    await platform.discoverDevices();
+    assert.equal(client.hierarchyReads, 0);
+    client.rateLimitMs = 0;
+    mock.timers.tick(30_000);
+    await settle();
+    assert.equal(client.hierarchyReads, 1);
   });
 
   it('keeps cached accessories when a device cannot be read', async () => {

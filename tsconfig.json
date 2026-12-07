@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["DOM", "ES2022"],
+    "lib": ["ES2022"],
     "rootDir": "src",
     "module": "nodenext",
     "moduleResolution": "nodenext",
@@ -15,5 +15,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["eslint.config.js", "homebridge-ui", "src"]
+  "include": ["eslint.config.js", "src"]
 }

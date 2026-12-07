@@ -1,3 +1,4 @@
+import { AprilAireRequestError } from './errors.js';
 import type {
   DehumidifierSettings,
   DehumidifierSettingsUpdate,
@@ -40,9 +41,17 @@ function asNumber(value: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Throws when the response has no `locations` list. An unrecognized response must not read as an empty account,
+ * because the platform removes accessories that are no longer on the account.
+ */
 export function parseHierarchy(data: unknown): Hierarchy {
+  const locations = asObject(data).locations;
+  if (!Array.isArray(locations)) {
+    throw new AprilAireRequestError('AprilAire returned a device list in an unexpected format');
+  }
   const devices: DeviceRef[] = [];
-  for (const location of asArray(asObject(data).locations).map(asObject)) {
+  for (const location of locations.map(asObject)) {
     for (const room of asArray(location.rooms).map(asObject)) {
       for (const device of asArray(room.devices).map(asObject)) {
         const deviceId = asString(device.deviceId);

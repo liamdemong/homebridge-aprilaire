@@ -7,9 +7,12 @@ import {
 
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, AprilAireRequestError, errorMessage } from './errors.js';
+import { withTimeout } from './timeout.js';
 import { COGNITO_CLIENT_ID, COGNITO_USER_POOL_ID } from './types.js';
 
 const RENEW_BEFORE_EXPIRY_MS = 5 * 60_000;
+/** The Cognito library sets no request timeout; without one, a hung sign-in would stall every request. */
+const DEFAULT_AUTH_TIMEOUT_MS = 20_000;
 
 const CREDENTIAL_ERROR_CODES = new Set([
   'NotAuthorizedException',
@@ -55,6 +58,7 @@ export class CognitoAuth implements TokenProvider {
     private readonly username: string,
     private readonly password: string,
     private readonly log: AuthLogger,
+    private readonly timeoutMs = DEFAULT_AUTH_TIMEOUT_MS,
   ) {}
 
   getIdToken(): Promise<string> {
@@ -77,7 +81,11 @@ export class CognitoAuth implements TokenProvider {
   private async renew(): Promise<string> {
     if (this.user && this.session) {
       try {
-        this.session = await this.refresh(this.user, this.session);
+        this.session = await withTimeout(
+          this.refresh(this.user, this.session),
+          this.timeoutMs,
+          'AprilAire session refresh',
+        );
         this.stale = false;
         this.log.debug('Refreshed AprilAire session');
         return this.session.getIdToken().getJwtToken();
@@ -85,13 +93,13 @@ export class CognitoAuth implements TokenProvider {
         this.log.debug('AprilAire session refresh failed, signing in again:', errorMessage(err));
       }
     }
-    this.session = await this.signIn();
+    this.session = await withTimeout(this.signIn(), this.timeoutMs, 'AprilAire sign-in');
     this.stale = false;
     this.log.debug('Signed in to AprilAire');
     return this.session.getIdToken().getJwtToken();
   }
 
-  private refresh(user: CognitoUser, session: CognitoUserSession): Promise<CognitoUserSession> {
+  protected refresh(user: CognitoUser, session: CognitoUserSession): Promise<CognitoUserSession> {
     return new Promise((resolve, reject) => {
       user.refreshSession(
         session.getRefreshToken(),
@@ -106,7 +114,7 @@ export class CognitoAuth implements TokenProvider {
     });
   }
 
-  private signIn(): Promise<CognitoUserSession> {
+  protected signIn(): Promise<CognitoUserSession> {
     const user = new CognitoUser({ Username: this.username, Pool: this.pool });
     const details = new AuthenticationDetails({ Username: this.username, Password: this.password });
 
