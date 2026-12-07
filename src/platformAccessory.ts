@@ -12,28 +12,25 @@ import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './apr
 import {
   HUMIDITY_SETPOINT_MAX,
   HUMIDITY_SETPOINT_MIN,
-  type DehumidifierSettings,
-  type DehumidifierStatus,
   type DeviceUpdate,
 } from './aprilaire/types.js';
 import {
   activity,
-  type Activity,
   capabilities,
   currentHumidity,
   isActive,
-  isNewer,
-  mergeSettings,
-  mergeStatus,
-  PENDING_FIELDS,
   PENDING_WRITE_TIMEOUT_MS,
-  reconcileSettings,
   targetHumidity,
   type Capabilities,
   type PendingField,
   type PendingWrite,
-  type PendingWrites,
 } from './dehumidifierState.js';
+import {
+  DehumidifierStore,
+  type DehumidifierSnapshot,
+  type FieldValue,
+  type StateChange,
+} from './dehumidifierStore.js';
 
 export type DehumidifierApi = Pick<
   AprilAireClient,
@@ -47,11 +44,6 @@ export interface DehumidifierContext {
   access: string;
   model: string;
   firmwareRev: string;
-}
-
-export interface DehumidifierSnapshot {
-  settings: DehumidifierSettings;
-  status: DehumidifierStatus;
 }
 
 /** What an accessory needs from the platform. */
@@ -74,8 +66,6 @@ const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1_000];
  * once the slider has rested this long.
  */
 export const SETPOINT_DEBOUNCE_MS = 750;
-
-type FieldValue<K extends PendingField> = NonNullable<DehumidifierSettings[K]>;
 
 /**
  * Until the cloud has been read, a cached accessory has no handlers: HAP-NodeJS would answer reads with the values saved
@@ -109,7 +99,8 @@ export function markAccessoryUnavailable(accessory: PlatformAccessory, hap: API[
 }
 
 /**
- * One AprilAire dehumidifier exposed as a HomeKit HumidifierDehumidifier.
+ * One AprilAire dehumidifier exposed as a HomeKit HumidifierDehumidifier. `DehumidifierStore` holds the state; this
+ * class maps it to HomeKit, reads and writes the cloud, and logs.
  * HomeKit reads are answered from the last push update or poll. Writes are applied optimistically and confirmed by
  * a push update, or by a later poll when none arrives in time.
  */
@@ -119,24 +110,14 @@ export class AprilAireDehumidifierAccessory {
   private readonly capabilities: Capabilities;
   private readonly device: DehumidifierContext;
   private readonly log: Logging;
+  private readonly store: DehumidifierStore;
 
-  /** Settings as last reported by the cloud. */
-  private reported: DehumidifierSettings;
-  /** `reported` with in-flight writes applied; this is what HomeKit sees. */
-  private settings: DehumidifierSettings;
-  private status: DehumidifierStatus;
-  private pending: PendingWrites = {};
-  private lastUpdated = Date.now();
   private pollFailing = false;
   private confirmTimers: NodeJS.Timeout[] = [];
   /** Per field, the write being sent; the next one waits so the cloud receives them in order. */
   private sending: { [K in PendingField]?: Promise<void> } = {};
-  /** Writes the cloud accepted. A failed write only falls back to one of these. */
-  private readonly accepted = new WeakSet<PendingWrite<unknown>>();
   /** A setpoint HomeKit has been answered for, waiting for the slider to rest. */
-  private queuedSetpoint?: { previous?: PendingWrite<number>; timer: NodeJS.Timeout };
-  private offlineSince?: string;
-  private connectivityChangedAt = '';
+  private setpointTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly host: AccessoryHost,
@@ -147,10 +128,8 @@ export class AprilAireDehumidifierAccessory {
     const { Characteristic, Service } = host;
     this.log = host.log;
     this.device = accessory.context.device as DehumidifierContext;
-    this.reported = initial.settings;
-    this.settings = initial.settings;
-    this.status = initial.status;
-    this.capabilities = capabilities(this.device.access, this.settings, this.status);
+    this.store = new DehumidifierStore(initial);
+    this.capabilities = capabilities(this.device.access, initial.settings, initial.status);
 
     this.accessory
       .getService(Service.AccessoryInformation)!
@@ -167,7 +146,7 @@ export class AprilAireDehumidifierAccessory {
     this.service
       .getCharacteristic(Characteristic.Active)
       .setProps({ perms: this.perms(this.capabilities.canSetPower) })
-      .onGet(() => this.readActive())
+      .onGet(() => this.read(() => this.activeValue()))
       .onSet((value) => this.setActive(value));
 
     this.service
@@ -179,7 +158,7 @@ export class AprilAireDehumidifierAccessory {
           Characteristic.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
         ],
       })
-      .onGet(() => this.readCurrentState());
+      .onGet(() => this.read(() => this.currentStateValue()));
 
     const dehumidifierOnly = Characteristic.TargetHumidifierDehumidifierState.DEHUMIDIFIER;
     this.service
@@ -196,19 +175,19 @@ export class AprilAireDehumidifierAccessory {
 
     this.service
       .getCharacteristic(Characteristic.CurrentRelativeHumidity)
-      .onGet(() => this.readCurrentHumidity());
+      .onGet(() => this.read(() => currentHumidity(this.store.status) ?? 0));
 
     if (this.capabilities.hasTarget) {
       this.service
         .getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
-        .updateValue(targetHumidity(this.settings) ?? HUMIDITY_SETPOINT_MIN)
+        .updateValue(this.targetValue())
         .setProps({
           minValue: HUMIDITY_SETPOINT_MIN,
           maxValue: HUMIDITY_SETPOINT_MAX,
           minStep: 1,
           perms: this.perms(this.capabilities.canSetTarget),
         })
-        .onGet(() => this.readTargetHumidity())
+        .onGet(() => this.read(() => this.targetValue()))
         .onSet((value) => this.setTargetHumidity(value));
     } else if (
       this.service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
@@ -225,7 +204,7 @@ export class AprilAireDehumidifierAccessory {
         this.accessory.addService(Service.FilterMaintenance, `${this.device.displayName} Filter`);
       this.filterService
         .getCharacteristic(Characteristic.FilterChangeIndication)
-        .onGet(() => this.readFilterChange());
+        .onGet(() => this.read(() => this.filterChangeValue()));
       this.service.addLinkedService(this.filterService);
     } else if (existingFilter) {
       this.accessory.removeService(existingFilter);
@@ -284,102 +263,55 @@ export class AprilAireDehumidifierAccessory {
 
   /** Applies a full read of settings and status. Either part is ignored if a newer push update already arrived. */
   applySnapshot(snapshot: DehumidifierSnapshot): void {
-    this.update(
-      isNewer(this.reported.asOf, snapshot.settings.asOf) ? undefined : snapshot.settings,
-      PENDING_FIELDS,
-      isNewer(this.status.asOf, snapshot.status.asOf) ? undefined : snapshot.status,
-    );
+    this.applyChange(this.store.applySnapshot(snapshot));
   }
 
   /** Applies a push update, which only carries the fields that changed. */
   applyUpdate(update: DeviceUpdate): void {
-    switch (update.type) {
-      case 'settings':
-        this.update(
-          mergeSettings(this.reported, update.asOf, update.settings),
-          Object.keys(update.settings) as PendingField[],
-          undefined,
-        );
-        return;
-      case 'status':
-        this.update(undefined, [], mergeStatus(this.status, update.asOf, update.status));
-        return;
-      case 'offline':
-        this.applyConnectivity(update.occurred, update.rescinded);
-        return;
-    }
-  }
-
-  private update(
-    settings: DehumidifierSettings | undefined,
-    observed: readonly PendingField[],
-    status: DehumidifierStatus | undefined,
-  ): void {
-    const before = this.homeKitView();
-    if (settings) {
-      this.reported = settings;
-    }
-    if (status) {
-      this.status = status;
-    }
-    const result = reconcileSettings(
-      this.reported,
-      this.pending,
-      Date.now(),
-      settings ? observed : [],
-    );
-    for (const field of result.unapplied) {
-      this.log.warn(
-        `${this.device.displayName}: the dehumidifier did not apply the ${field} change from HomeKit; showing its reported value instead`,
-      );
-    }
-    this.pending = result.pending;
-    this.settings = result.settings;
-    this.lastUpdated = Date.now();
-    if (!this.hasPendingWrites()) {
-      this.clearConfirmTimers();
-    }
-    if (
-      this.offlineSince !== undefined &&
-      (isNewer(this.reported.asOf, this.offlineSince) ||
-        isNewer(this.status.asOf, this.offlineSince))
-    ) {
-      this.setOnline();
-    }
-    this.logObservedChange(before, this.homeKitView());
-    this.pushCharacteristics();
-  }
-
-  private applyConnectivity(occurred: string, rescinded: string | undefined): void {
-    const changedAt = rescinded ?? occurred;
-    if (isNewer(this.connectivityChangedAt, changedAt)) {
-      return;
-    }
-    this.connectivityChangedAt = changedAt;
-    if (rescinded !== undefined) {
-      const wasOffline = this.offlineSince !== undefined;
-      this.setOnline();
-      if (wasOffline) {
-        this.pushCharacteristics();
-      }
-    } else if (this.offlineSince === undefined) {
-      this.offlineSince = occurred;
-      this.log.warn(`${this.device.displayName}: AprilAire reports the dehumidifier is offline`);
-      this.pushCharacteristics();
-    }
-  }
-
-  private setOnline(): void {
-    if (this.offlineSince !== undefined) {
-      this.offlineSince = undefined;
-      this.log.info(`${this.device.displayName}: the dehumidifier is back online`);
-    }
+    this.applyChange(this.store.applyUpdate(update));
   }
 
   dispose(): void {
     this.clearConfirmTimers();
-    clearTimeout(this.queuedSetpoint?.timer);
-    this.queuedSetpoint = undefined;
+    clearTimeout(this.setpointTimer);
+    this.setpointTimer = undefined;
+  }
+
+  private applyChange(change: StateChange): void {
+    const name = this.device.displayName;
+    for (const field of change.unapplied) {
+      this.log.warn(
+        `${name}: the dehumidifier did not apply the ${field} change from HomeKit; showing its reported value instead`,
+      );
+    }
+    if (change.connectivity === 'offline') {
+      this.log.warn(`${name}: AprilAire reports the dehumidifier is offline`);
+    } else if (change.connectivity === 'online') {
+      this.log.info(`${name}: the dehumidifier is back online`);
+    }
+    this.logObservedChange(change.observed);
+    if (!this.store.hasPendingWrites()) {
+      this.clearConfirmTimers();
+    }
+    this.pushCharacteristics();
+  }
+
+  /** Device-originated changes only. HomeKit commands are logged where they are sent. */
+  private logObservedChange(observed: StateChange['observed']): void {
+    const name = this.device.displayName;
+    if (observed.activity !== undefined) {
+      this.log.debug(`${name}: the dehumidifier reported it is ${observed.activity}`);
+    }
+    if (observed.humidity !== undefined) {
+      this.log.debug(`${name}: the dehumidifier reported ${observed.humidity}% relative humidity`);
+    }
+    if (observed.target !== undefined && this.capabilities.hasTarget) {
+      this.log.debug(`${name}: the dehumidifier reported a humidity target of ${observed.target}%`);
+    }
+    if (observed.filterNeedsService !== undefined && this.capabilities.hasFilter) {
+      const filter = observed.filterNeedsService ? 'needs to be changed' : 'is ok';
+      this.log.debug(`${name}: the dehumidifier reported the filter ${filter}`);
+    }
   }
 
   private perms(writable: boolean) {
@@ -422,14 +354,14 @@ export class AprilAireDehumidifierAccessory {
       this.service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState),
       this.currentStateValue(),
     );
-    const humidity = currentHumidity(this.status);
+    const humidity = currentHumidity(this.store.status);
     if (humidity !== undefined) {
       this.publish(
         this.service.getCharacteristic(Characteristic.CurrentRelativeHumidity),
         humidity,
       );
     }
-    const target = targetHumidity(this.settings);
+    const target = targetHumidity(this.store.settings);
     if (this.capabilities.hasTarget && target !== undefined) {
       this.publish(
         this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold),
@@ -444,51 +376,14 @@ export class AprilAireDehumidifierAccessory {
     }
   }
 
-  private homeKitView(): {
-    activity: Activity;
-    humidity?: number;
-    target?: number;
-    filter?: number;
-  } {
-    return {
-      activity: activity(this.settings, this.status),
-      humidity: currentHumidity(this.status),
-      target: this.capabilities.hasTarget ? targetHumidity(this.settings) : undefined,
-      filter: this.capabilities.hasFilter ? this.filterChangeValue() : undefined,
-    };
-  }
-
-  /** Device-originated changes only. HomeKit commands are logged where they are sent. */
-  private logObservedChange(
-    before: { activity: Activity; humidity?: number; target?: number; filter?: number },
-    after: { activity: Activity; humidity?: number; target?: number; filter?: number },
-  ): void {
-    const name = this.device.displayName;
-    if (before.activity !== after.activity) {
-      this.log.debug(`${name}: the dehumidifier reported it is ${after.activity}`);
-    }
-    if (before.humidity !== after.humidity && after.humidity !== undefined) {
-      this.log.debug(`${name}: the dehumidifier reported ${after.humidity}% relative humidity`);
-    }
-    if (before.target !== after.target && after.target !== undefined) {
-      this.log.debug(`${name}: the dehumidifier reported a humidity target of ${after.target}%`);
-    }
-    if (before.filter !== after.filter && after.filter !== undefined) {
-      const { FilterChangeIndication } = this.host.Characteristic;
-      const filter =
-        after.filter === FilterChangeIndication.CHANGE_FILTER ? 'needs to be changed' : 'is ok';
-      this.log.debug(`${name}: the dehumidifier reported the filter ${filter}`);
-    }
-  }
-
   private activeValue(): number {
     const { Active } = this.host.Characteristic;
-    return isActive(this.settings, this.status) ? Active.ACTIVE : Active.INACTIVE;
+    return isActive(this.store.settings, this.store.status) ? Active.ACTIVE : Active.INACTIVE;
   }
 
   private currentStateValue(): number {
     const { CurrentHumidifierDehumidifierState: State } = this.host.Characteristic;
-    switch (activity(this.settings, this.status)) {
+    switch (activity(this.store.settings, this.store.status)) {
       case 'dehumidifying':
         return State.DEHUMIDIFYING;
       case 'idle':
@@ -498,9 +393,13 @@ export class AprilAireDehumidifierAccessory {
     }
   }
 
+  private targetValue(): number {
+    return targetHumidity(this.store.settings) ?? HUMIDITY_SETPOINT_MIN;
+  }
+
   private filterChangeValue(): number {
     const { FilterChangeIndication } = this.host.Characteristic;
-    return this.status.filterService?.needsService
+    return this.store.status.filterService?.needsService
       ? FilterChangeIndication.CHANGE_FILTER
       : FilterChangeIndication.FILTER_OK;
   }
@@ -509,40 +408,17 @@ export class AprilAireDehumidifierAccessory {
   private unreachable(): boolean {
     const stale =
       !this.host.isLive(this.device.locationId) &&
-      Date.now() - this.lastUpdated > this.host.staleAfterMs;
-    return stale || this.offlineSince !== undefined;
+      Date.now() - this.store.lastUpdated > this.host.staleAfterMs;
+    return stale || this.store.offline;
   }
 
-  private assertFresh(): void {
+  /** Answers a HomeKit read, or "No Response" while the state cannot be trusted. */
+  private read(value: () => CharacteristicValue): CharacteristicValue {
     if (this.unreachable()) {
       const { HapStatusError, HAPStatus } = this.host.api.hap;
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
-  }
-
-  private readActive(): CharacteristicValue {
-    this.assertFresh();
-    return this.activeValue();
-  }
-
-  private readCurrentState(): CharacteristicValue {
-    this.assertFresh();
-    return this.currentStateValue();
-  }
-
-  private readCurrentHumidity(): CharacteristicValue {
-    this.assertFresh();
-    return currentHumidity(this.status) ?? 0;
-  }
-
-  private readTargetHumidity(): CharacteristicValue {
-    this.assertFresh();
-    return targetHumidity(this.settings) ?? HUMIDITY_SETPOINT_MIN;
-  }
-
-  private readFilterChange(): CharacteristicValue {
-    this.assertFresh();
-    return this.filterChangeValue();
+    return value();
   }
 
   private async setActive(value: CharacteristicValue): Promise<void> {
@@ -551,14 +427,14 @@ export class AprilAireDehumidifierAccessory {
       throw new HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
     }
     const wantActive = value === this.host.Characteristic.Active.ACTIVE;
-    if (wantActive === isActive(this.settings, this.status)) {
+    if (wantActive === isActive(this.store.settings, this.store.status)) {
       return;
     }
     const mode = wantActive ? 'on' : 'off';
     this.log.info(`${this.device.displayName}: HomeKit asked to turn the dehumidifier ${mode}`);
-    const previous = this.pending.mode;
-    const write = this.beginWrite('mode', mode);
-    await this.send('mode', write, previous, () => this.client.setMode(this.device.deviceId, mode));
+    const write = this.store.beginWrite('mode', mode);
+    this.pushCharacteristics();
+    await this.send('mode', write, () => this.client.setMode(this.device.deviceId, mode));
   }
 
   /** Answers HomeKit right away and sends the value once the slider rests; a failure reverts it afterwards. */
@@ -575,50 +451,27 @@ export class AprilAireDehumidifierAccessory {
     ) {
       throw new HapStatusError(HAPStatus.INVALID_VALUE_IN_REQUEST);
     }
-    if (setpoint === this.settings.humiditySetpoint) {
+    if (setpoint === this.store.settings.humiditySetpoint) {
       return;
     }
-    const previous = this.queuedSetpoint
-      ? this.queuedSetpoint.previous
-      : this.pending.humiditySetpoint;
-    clearTimeout(this.queuedSetpoint?.timer);
-    const write = this.beginWrite('humiditySetpoint', setpoint);
-    const timer = setTimeout(() => {
-      this.queuedSetpoint = undefined;
+    clearTimeout(this.setpointTimer);
+    const write = this.store.beginWrite('humiditySetpoint', setpoint);
+    this.pushCharacteristics();
+    this.setpointTimer = setTimeout(() => {
+      this.setpointTimer = undefined;
       this.log.info(
         `${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`,
       );
-      this.send('humiditySetpoint', write, previous, () =>
+      this.send('humiditySetpoint', write, () =>
         this.client.setHumiditySetpoint(this.device.deviceId, setpoint),
       ).catch(() => undefined);
     }, SETPOINT_DEBOUNCE_MS);
-    this.queuedSetpoint = { previous, timer };
   }
 
-  /** Shows the written value in HomeKit until the unit reports it, or a newer report or the deadline refutes it. */
-  private beginWrite<K extends PendingField>(
-    field: K,
-    value: FieldValue<K>,
-  ): PendingWrite<FieldValue<K>> {
-    const write: PendingWrite<FieldValue<K>> = {
-      value,
-      baseAsOf: this.reported.asOf,
-      deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS,
-    };
-    this.pending = { ...this.pending, [field]: write };
-    this.settings = { ...this.settings, [field]: value };
-    this.pushCharacteristics();
-    return write;
-  }
-
-  /**
-   * Sends a write after any earlier write to the same field. On failure the field goes back to `previous` (if the cloud
-   * accepted it) only when no newer write has replaced this one in the meantime.
-   */
+  /** Sends a write after any earlier write to the same field, and withdraws it from the store if the cloud refuses. */
   private async send<K extends PendingField>(
     field: K,
     write: PendingWrite<FieldValue<K>>,
-    previous: PendingWrite<FieldValue<K>> | undefined,
     request: () => Promise<void>,
   ): Promise<void> {
     const run = (this.sending[field] ?? Promise.resolve()).then(request);
@@ -636,10 +489,8 @@ export class AprilAireDehumidifierAccessory {
     try {
       await run;
     } catch (err) {
-      if (this.pending[field] === write) {
-        const fallback = previous && this.accepted.has(previous) ? previous : undefined;
-        this.pending = { ...this.pending, [field]: fallback };
-        this.refreshView();
+      if (this.store.failWrite(field, write)) {
+        this.pushCharacteristics();
       }
       if (err instanceof AprilAireAuthError) {
         this.host.handleAuthFailure(err);
@@ -654,32 +505,20 @@ export class AprilAireDehumidifierAccessory {
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
 
-    this.accepted.add(write);
+    this.store.acceptWrite(write);
     this.scheduleConfirm();
-  }
-
-  /** Recomputes what HomeKit sees after a write is withdrawn. Not a cloud read, so freshness is unchanged. */
-  private refreshView(): void {
-    const result = reconcileSettings(this.reported, this.pending, Date.now(), []);
-    this.pending = result.pending;
-    this.settings = result.settings;
-    this.pushCharacteristics();
   }
 
   /** With live updates the device's own report confirms the write, so only poll if it has not arrived by the deadline. */
   private scheduleConfirm(): void {
     this.clearConfirmTimers();
-    if (!this.hasPendingWrites()) {
+    if (!this.store.hasPendingWrites()) {
       return;
     }
     const delays = this.host.isLive(this.device.locationId)
       ? LIVE_CONFIRM_DELAYS_MS
       : CONFIRM_DELAYS_MS;
     this.confirmTimers = delays.map((delay) => setTimeout(() => void this.poll(), delay));
-  }
-
-  private hasPendingWrites(): boolean {
-    return Object.values(this.pending).some((write) => write !== undefined);
   }
 
   private clearConfirmTimers(): void {

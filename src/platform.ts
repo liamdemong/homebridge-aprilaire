@@ -13,11 +13,11 @@ import { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
 import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
 import type { DeviceInfo, DeviceRef, SocketUpdate } from './aprilaire/types.js';
+import type { DehumidifierSnapshot } from './dehumidifierStore.js';
 import {
   type AccessoryHost,
   AprilAireDehumidifierAccessory,
   type DehumidifierContext,
-  type DehumidifierSnapshot,
   markAccessoryUnavailable,
 } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
