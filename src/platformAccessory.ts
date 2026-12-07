@@ -61,11 +61,6 @@ export interface AccessoryHost {
 
 const CONFIRM_DELAYS_MS = [6_000, PENDING_WRITE_TIMEOUT_MS + 1_000];
 const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1_000];
-/**
- * Dragging the HomeKit slider sends a write for each step. HomeKit is answered at once, and only the last value is sent
- * once the slider has rested this long.
- */
-export const SETPOINT_DEBOUNCE_MS = 750;
 
 /**
  * Until the cloud has been read, a cached accessory has no handlers: HAP-NodeJS would answer reads with the values saved
@@ -116,8 +111,6 @@ export class AprilAireDehumidifierAccessory {
   private confirmTimers: NodeJS.Timeout[] = [];
   /** Per field, the write being sent; the next one waits so the cloud receives them in order. */
   private sending: { [K in PendingField]?: Promise<void> } = {};
-  /** A setpoint HomeKit has been answered for, waiting for the slider to rest. */
-  private setpointTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly host: AccessoryHost,
@@ -273,8 +266,6 @@ export class AprilAireDehumidifierAccessory {
 
   dispose(): void {
     this.clearConfirmTimers();
-    clearTimeout(this.setpointTimer);
-    this.setpointTimer = undefined;
   }
 
   private applyChange(change: StateChange): void {
@@ -437,8 +428,7 @@ export class AprilAireDehumidifierAccessory {
     await this.send('mode', write, () => this.client.setMode(this.device.deviceId, mode));
   }
 
-  /** Answers HomeKit right away and sends the value once the slider rests; a failure reverts it afterwards. */
-  private setTargetHumidity(value: CharacteristicValue): void {
+  private async setTargetHumidity(value: CharacteristicValue): Promise<void> {
     const { HapStatusError, HAPStatus } = this.host.api.hap;
     if (!this.capabilities.canSetTarget) {
       throw new HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
@@ -454,18 +444,14 @@ export class AprilAireDehumidifierAccessory {
     if (setpoint === this.store.settings.humiditySetpoint) {
       return;
     }
-    clearTimeout(this.setpointTimer);
+    this.log.info(
+      `${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`,
+    );
     const write = this.store.beginWrite('humiditySetpoint', setpoint);
     this.pushCharacteristics();
-    this.setpointTimer = setTimeout(() => {
-      this.setpointTimer = undefined;
-      this.log.info(
-        `${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`,
-      );
-      this.send('humiditySetpoint', write, () =>
-        this.client.setHumiditySetpoint(this.device.deviceId, setpoint),
-      ).catch(() => undefined);
-    }, SETPOINT_DEBOUNCE_MS);
+    await this.send('humiditySetpoint', write, () =>
+      this.client.setHumiditySetpoint(this.device.deviceId, setpoint),
+    );
   }
 
   /** Sends a write after any earlier write to the same field, and withdraws it from the store if the cloud refuses. */
