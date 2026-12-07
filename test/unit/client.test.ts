@@ -30,11 +30,14 @@ class FakeAuth implements TokenProvider {
   }
 }
 
-function jsonResponse(status: number, body?: unknown, headers?: HeadersInit): Response {
+function jsonResponse(status: number, body?: unknown, headers?: Record<string, string>): Response {
   return new Response(body === undefined ? '' : JSON.stringify(body), { status, headers });
 }
 
-function setUp(responses: Array<Response | Error>) {
+function setUp(
+  responses: Array<Response | Error | 'hang'>,
+  options: { writeTimeoutMs?: number } = {},
+) {
   const auth = new FakeAuth();
   const requests: RecordedRequest[] = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -51,9 +54,14 @@ function setUp(responses: Array<Response | Error>) {
     if (next instanceof Error) {
       throw next;
     }
+    if (next === 'hang') {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    }
     return next;
   }) as typeof globalThis.fetch;
-  const client = new AprilAireClient(auth, { fetch, retryDelayMs: 0 });
+  const client = new AprilAireClient(auth, { fetch, retryDelayMs: 0, ...options });
   return { auth, client, requests };
 }
 
@@ -139,6 +147,59 @@ describe('AprilAireClient', () => {
 
     assert.deepEqual(hierarchy.devices, []);
     assert.equal(requests.length, 3);
+  });
+
+  it('releases the connection of a response it retries', async () => {
+    const failed = jsonResponse(503, { message: 'unavailable' });
+    const { client } = setUp([failed, jsonResponse(200, { locations: [] })]);
+    await client.getHierarchy();
+    assert.equal(failed.bodyUsed, true);
+  });
+
+  it('does not retry a settings write', async () => {
+    const { client, requests } = setUp([new TypeError('fetch failed'), jsonResponse(200)]);
+    await assert.rejects(client.setMode('dehum-001', 'off'), AprilAireRequestError);
+    assert.equal(requests.length, 1);
+
+    const { client: client2, requests: requests2 } = setUp([jsonResponse(503), jsonResponse(200)]);
+    await assert.rejects(
+      client2.setMode('dehum-001', 'off'),
+      (err) => err instanceof AprilAireRequestError && err.status === 503,
+    );
+    assert.equal(requests2.length, 1);
+  });
+
+  it('fails a settings write that outlasts its deadline', async () => {
+    const { client } = setUp(['hang'], { writeTimeoutMs: 20 });
+    // AbortSignal.timeout does not keep Node running; Homebridge always does, so the test must too.
+    const keepAlive = setTimeout(() => undefined, 5_000);
+    const started = Date.now();
+    try {
+      await assert.rejects(client.setHumiditySetpoint('dehum-001', 45), AprilAireRequestError);
+    } finally {
+      clearTimeout(keepAlive);
+    }
+    assert.ok(Date.now() - started < 1_000);
+  });
+
+  it('fails a settings write whose sign-in outlasts its deadline', async () => {
+    const auth: TokenProvider = {
+      getIdToken: () => new Promise<string>(() => undefined),
+      invalidate: () => undefined,
+    };
+    const client = new AprilAireClient(auth, {
+      fetch: (() => assert.fail('no request without a token')) as typeof fetch,
+      writeTimeoutMs: 20,
+    });
+    await assert.rejects(client.setMode('dehum-001', 'on'), AprilAireRequestError);
+  });
+
+  it('reports how long a rate limit has left', async () => {
+    const { client } = setUp([jsonResponse(429, undefined, { 'retry-after': '90' })]);
+    assert.equal(client.rateLimitRemainingMs(), 0);
+    await assert.rejects(client.getHierarchy(), AprilAireRateLimitError);
+    const remaining = client.rateLimitRemainingMs();
+    assert.ok(remaining > 89_000 && remaining <= 90_000);
   });
 
   it('gives up after the last attempt', async () => {

@@ -157,6 +157,30 @@ describe('LocationSocket', () => {
     assert.ok(entries.some((e) => e.level === 'info' && e.message.includes('reconnected')));
   });
 
+  it('keeps backing off while connections drop soon after subscribing', async () => {
+    const { connections } = await subscribed();
+    const reconnectAfter = async (delayMs: number) => {
+      const count = connections.length;
+      mock.timers.tick(delayMs - 1);
+      await flush();
+      assert.equal(connections.length, count, `no reconnect before ${delayMs} ms`);
+      mock.timers.tick(1);
+      await flush();
+      assert.equal(connections.length, count + 1, `reconnects after ${delayMs} ms`);
+      connections.at(-1)!.open();
+      connections.at(-1)!.receive({ message: 'Subscribed' });
+    };
+
+    connections[0].serverClose();
+    await reconnectAfter(1_000);
+    connections.at(-1)!.serverClose();
+    await reconnectAfter(2_000);
+
+    mock.timers.tick(60_000);
+    connections.at(-1)!.serverClose();
+    await reconnectAfter(1_000);
+  });
+
   it('pings to keep the connection open and renews the subscription when the token changes', async () => {
     const { auth, connections } = await subscribed();
     auth.tokens = ['token-2'];

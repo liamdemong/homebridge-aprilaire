@@ -14,9 +14,11 @@ import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './apr
 import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
 import type { DeviceInfo, DeviceRef, SocketUpdate } from './aprilaire/types.js';
 import {
+  type AccessoryHost,
   AprilAireDehumidifierAccessory,
   type DehumidifierContext,
   type DehumidifierSnapshot,
+  markAccessoryUnavailable,
 } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
@@ -24,8 +26,15 @@ import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 const FALLBACK_POLL_MS = 120_000;
 /** Every device is still read this often, in case a live update was missed. */
 const SAFETY_POLL_MS = 15 * 60_000;
+/** The first retry after AprilAire cannot be reached; later ones back off up to `RETRY_DISCOVERY_MAX_MS`. */
 const RETRY_DISCOVERY_MS = 60_000;
+const RETRY_DISCOVERY_MAX_MS = 15 * 60_000;
 const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
+/**
+ * An accessory is removed only once its device has been missing from the account for this long, across at least two
+ * reads. Removing an accessory loses its HomeKit room, scenes, and automations, so one odd response must not do it.
+ */
+const CONFIRM_REMOVAL_MS = 5 * 60_000;
 /** A device change can send several refresh events at once; read the hierarchy once after they settle. */
 const REFRESH_EVENT_DELAY_MS = 5_000;
 
@@ -42,6 +51,7 @@ export type PlatformClient = Pick<
   | 'getDehumidifierStatus'
   | 'setMode'
   | 'setHumiditySetpoint'
+  | 'rateLimitRemainingMs'
 >;
 
 export interface LiveUpdates {
@@ -56,28 +66,40 @@ export type OpenLiveUpdates = (
   listener: LocationSocketListener,
 ) => LiveUpdates;
 
+interface DeviceReading extends DehumidifierSnapshot {
+  info?: DeviceInfo;
+}
+
 /**
  * Signs in to the AprilAire Healthy Air cloud, registers every dehumidifier on the account,
  * and keeps them current from AprilAire's live updates, polling only as a fallback.
  */
-export class AprilAirePlatform implements DynamicPlatformPlugin {
+export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  /** Without live updates, HomeKit reports "No Response" once the last successful read is older than this. */
   public readonly staleAfterMs = Math.max(3 * FALLBACK_POLL_MS, 5 * 60_000);
 
   private readonly handlers = new Map<string, AprilAireDehumidifierAccessory>();
   private readonly sockets = new Map<string, LiveUpdates>();
+  /** Devices on the account that are not dehumidifiers, so discovery does not read them again. */
+  private readonly otherDevices = new Set<string>();
+  /** When each accessory was first found missing from the account. */
+  private readonly missingSince = new Map<string, number>();
   private readonly client?: PlatformClient;
   private readonly openLiveUpdates?: OpenLiveUpdates;
   private pollTimer?: NodeJS.Timeout;
   private discoveryTimer?: NodeJS.Timeout;
+  private discoveryAt = 0;
   private discovering = false;
+  /** Set when discovery is asked for while it is already running, so the change is read once it finishes. */
+  private discoveryRequested = false;
+  private discoveryFailures = 0;
   private polling = false;
   private stopped = false;
-  private rateLimitedUntil = 0;
+  /** Only to log each rate limit once; the client decides when requests are allowed again. */
+  private rateLimitWarnedUntil = 0;
   private lastSafetyPoll = 0;
 
   constructor(
@@ -111,8 +133,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.api.on('shutdown', () => this.stop());
   }
 
+  /** Cached accessories answer "No Response" until discovery reads their device and attaches a handler. */
   configureAccessory(accessory: PlatformAccessory) {
     this.log.debug('Loading accessory from cache:', accessory.displayName);
+    markAccessoryUnavailable(accessory, this.api.hap);
     this.accessories.set(accessory.UUID, accessory);
   }
 
@@ -127,13 +151,13 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.stop();
   }
 
-  /** Pauses background cloud reads. The current HomeKit write still fails immediately. */
+  /** Logs a rate limit once. The client already refuses requests until it ends, which pauses background reads. */
   handleRateLimit(err: AprilAireRateLimitError): void {
     const until = Date.now() + err.retryAfterMs;
-    if (until <= this.rateLimitedUntil) {
+    if (until <= this.rateLimitWarnedUntil) {
       return;
     }
-    this.rateLimitedUntil = until;
+    this.rateLimitWarnedUntil = until;
     this.log.warn(
       `AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`,
     );
@@ -144,58 +168,76 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     return this.sockets.get(locationId)?.live ?? false;
   }
 
+  /**
+   * Reads the account's device list. Only devices without a handler, or whose access changed, are read in full;
+   * the rest are kept current by live updates and polling.
+   */
   async discoverDevices(): Promise<void> {
-    if (!this.client || this.stopped || this.discovering) {
+    if (!this.client || this.stopped) {
       return;
     }
-    if (this.rateLimitActive()) {
-      this.scheduleDiscovery(this.rateLimitedUntil - Date.now());
+    if (this.discovering) {
+      this.discoveryRequested = true;
+      return;
+    }
+    const rateLimitMs = this.client.rateLimitRemainingMs();
+    if (rateLimitMs > 0) {
+      this.scheduleDiscovery(rateLimitMs);
       return;
     }
     this.discovering = true;
-    clearTimeout(this.discoveryTimer);
+    this.discoveryRequested = false;
+    this.cancelScheduledDiscovery();
 
     try {
       const hierarchy = await this.client.getHierarchy();
-      const keep = new Set<string>();
+      if (this.stopped) {
+        return;
+      }
+      const present = new Set<string>();
       let complete = true;
 
       for (const device of hierarchy.devices) {
         const uuid = this.api.hap.uuid.generate(device.deviceId);
+        if (this.handlers.get(uuid)?.access === device.access) {
+          present.add(uuid);
+          continue;
+        }
+        if (this.otherDevices.has(device.deviceId)) {
+          continue;
+        }
         try {
-          const settings = await this.client.getDehumidifierSettings(device.deviceId);
-          if (settings === undefined) {
+          const reading = await this.readDevice(device.deviceId);
+          if (this.stopped) {
+            return;
+          }
+          if (reading === undefined) {
             this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
+            if (!this.accessories.has(uuid)) {
+              this.otherDevices.add(device.deviceId);
+            }
             continue;
           }
-          const [status, info] = await Promise.all([
-            this.client.getDehumidifierStatus(device.deviceId),
-            this.client.getDeviceInfo(device.deviceId).catch((err) => {
-              if (err instanceof AprilAireRateLimitError) {
-                throw err;
-              }
-              this.log.debug(
-                `Could not read model information for ${device.deviceId}: ${errorMessage(err)}`,
-              );
-              return undefined;
-            }),
-          ]);
-          keep.add(uuid);
-          this.setUpDehumidifier(uuid, device, info, { settings, status });
+          present.add(uuid);
+          this.setUpDehumidifier(uuid, device, reading);
         } catch (err) {
           if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
             throw err;
           }
           complete = false;
           if (this.accessories.has(uuid)) {
-            keep.add(uuid);
+            present.add(uuid);
           }
           this.log.warn(`Could not read AprilAire device ${device.deviceId}: ${errorMessage(err)}`);
         }
       }
 
+      this.discoveryFailures = 0;
       if (complete) {
-        this.removeAccessoriesExcept(keep);
+        const confirmInMs = this.removeMissingAccessories(present);
+        if (confirmInMs !== undefined) {
+          this.scheduleDiscovery(confirmInMs);
+        }
       } else {
         this.scheduleDiscovery(REDISCOVER_INCOMPLETE_MS);
       }
@@ -213,20 +255,31 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
         this.handleRateLimit(err);
         this.scheduleDiscovery(err.retryAfterMs);
       } else {
-        this.log.warn(
-          `Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${RETRY_DISCOVERY_MS / 1000} seconds.`,
+        const delayMs = Math.min(
+          RETRY_DISCOVERY_MS * 2 ** this.discoveryFailures,
+          RETRY_DISCOVERY_MAX_MS,
         );
-        this.scheduleDiscovery(RETRY_DISCOVERY_MS);
+        const message = `Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${Math.round(delayMs / 1000)} seconds.`;
+        if (++this.discoveryFailures === 1) {
+          this.log.warn(message);
+        } else {
+          this.log.debug(message);
+        }
+        this.scheduleDiscovery(delayMs);
       }
     } finally {
       this.discovering = false;
+      if (this.discoveryRequested) {
+        this.discoveryRequested = false;
+        this.scheduleDiscovery(REFRESH_EVENT_DELAY_MS);
+      }
     }
   }
 
   stop(): void {
     this.stopped = true;
     clearInterval(this.pollTimer);
-    clearTimeout(this.discoveryTimer);
+    this.cancelScheduledDiscovery();
     for (const socket of this.sockets.values()) {
       socket.stop();
     }
@@ -236,39 +289,60 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private setUpDehumidifier(
-    uuid: string,
-    device: DeviceRef,
-    info: DeviceInfo | undefined,
-    snapshot: DehumidifierSnapshot,
-  ): void {
-    const existingHandler = this.handlers.get(uuid);
-    if (existingHandler) {
-      existingHandler.applySnapshot(snapshot);
-      return;
+  /** Resolves to `undefined` for devices that are not dehumidifiers. Model information is optional. */
+  private async readDevice(deviceId: string): Promise<DeviceReading | undefined> {
+    const client = this.client!;
+    const settings = await client.getDehumidifierSettings(deviceId);
+    if (settings === undefined) {
+      return undefined;
     }
+    const [status, info] = await Promise.all([
+      client.getDehumidifierStatus(deviceId),
+      client.getDeviceInfo(deviceId).catch((err) => {
+        if (err instanceof AprilAireRateLimitError) {
+          throw err;
+        }
+        this.log.debug(`Could not read model information for ${deviceId}: ${errorMessage(err)}`);
+        return undefined;
+      }),
+    ]);
+    return { settings, status, info };
+  }
 
+  private setUpDehumidifier(uuid: string, device: DeviceRef, reading: DeviceReading): void {
     const context: DehumidifierContext = {
       deviceId: device.deviceId,
       locationId: device.locationId,
       displayName: device.roomName ? `${device.roomName} Dehumidifier` : 'AprilAire Dehumidifier',
       access: device.access,
-      model: info?.model ?? '',
-      firmwareRev: info?.firmwareRev ?? '',
+      model: reading.info?.model ?? '',
+      firmwareRev: reading.info?.firmwareRev ?? '',
     };
+    const snapshot = { settings: reading.settings, status: reading.status };
 
-    const cached = this.accessories.get(uuid);
-    if (cached) {
-      this.log.info('Restoring AprilAire dehumidifier from cache:', cached.displayName);
-      cached.context.device = {
+    const existing = this.accessories.get(uuid);
+    if (existing) {
+      const previousHandler = this.handlers.get(uuid);
+      if (previousHandler) {
+        this.log.info(
+          `${existing.displayName}: access changed from ${previousHandler.access || 'none'} to ${device.access || 'none'}`,
+        );
+        previousHandler.dispose();
+      } else {
+        this.log.info('Restoring AprilAire dehumidifier from cache:', existing.displayName);
+      }
+      const cached = existing.context.device as Partial<DehumidifierContext> | undefined;
+      existing.context.device = {
         ...context,
-        displayName: cached.context.device?.displayName ?? context.displayName,
+        displayName: cached?.displayName ?? context.displayName,
+        model: context.model || cached?.model || '',
+        firmwareRev: context.firmwareRev || cached?.firmwareRev || '',
       };
       this.handlers.set(
         uuid,
-        new AprilAireDehumidifierAccessory(this, cached, this.client!, snapshot),
+        new AprilAireDehumidifierAccessory(this, existing, this.client!, snapshot),
       );
-      this.api.updatePlatformAccessories([cached]);
+      this.api.updatePlatformAccessories([existing]);
       return;
     }
 
@@ -283,30 +357,67 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.accessories.set(uuid, accessory);
   }
 
-  private removeAccessoriesExcept(keep: Set<string>): void {
+  /**
+   * Removes accessories whose device has been missing from the account for `CONFIRM_REMOVAL_MS`.
+   * Returns how long until the next one is due, if any are still waiting.
+   */
+  private removeMissingAccessories(present: Set<string>): number | undefined {
+    const now = Date.now();
+    let nextDueMs: number | undefined;
+    for (const uuid of this.missingSince.keys()) {
+      if (present.has(uuid) || !this.accessories.has(uuid)) {
+        this.missingSince.delete(uuid);
+      }
+    }
     for (const [uuid, accessory] of this.accessories) {
-      if (keep.has(uuid)) {
+      if (present.has(uuid)) {
+        continue;
+      }
+      const since = this.missingSince.get(uuid);
+      if (since === undefined) {
+        this.missingSince.set(uuid, now);
+        this.log.info(
+          `${accessory.displayName} is no longer on the AprilAire account. It will be removed if it is still missing in ${CONFIRM_REMOVAL_MS / 60_000} minutes.`,
+        );
+      }
+      const dueMs = (since ?? now) + CONFIRM_REMOVAL_MS - now;
+      if (dueMs > 0) {
+        nextDueMs = Math.min(nextDueMs ?? dueMs, dueMs);
         continue;
       }
       this.log.info(
         'Removing AprilAire accessory that is no longer on the account:',
         accessory.displayName,
       );
+      this.missingSince.delete(uuid);
       this.handlers.get(uuid)?.dispose();
       this.handlers.delete(uuid);
       this.accessories.delete(uuid);
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     }
+    return nextDueMs;
   }
 
+  /** Runs discovery after `delayMs`, unless one is already scheduled sooner. */
   private scheduleDiscovery(delayMs: number): void {
     if (this.stopped) {
       return;
     }
+    const at = Date.now() + delayMs;
+    if (this.discoveryTimer && this.discoveryAt <= at) {
+      return;
+    }
     clearTimeout(this.discoveryTimer);
+    this.discoveryAt = at;
     this.discoveryTimer = setTimeout(() => {
+      this.discoveryTimer = undefined;
       void this.discoverDevices();
     }, delayMs);
+  }
+
+  private cancelScheduledDiscovery(): void {
+    clearTimeout(this.discoveryTimer);
+    this.discoveryTimer = undefined;
   }
 
   /** Opens live updates for each location that has a dehumidifier and closes them for locations that no longer do. */
@@ -342,6 +453,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     for (const update of updates) {
       if (update.type === 'refresh') {
         this.log.debug('AprilAire reported an account change; reading the device list again');
+        this.otherDevices.clear();
         this.scheduleDiscovery(REFRESH_EVENT_DELAY_MS);
         continue;
       }
@@ -360,7 +472,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
   }
 
   private rateLimitActive(): boolean {
-    return Date.now() < this.rateLimitedUntil;
+    return (this.client?.rateLimitRemainingMs() ?? 0) > 0;
   }
 
   /** Polls devices without live updates every tick, and every device once per safety interval. */

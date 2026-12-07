@@ -9,9 +9,12 @@ const PONG_TIMEOUT_MS = 10_000;
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 5 * 60_000;
+/** Backoff resets only after a connection has stayed up this long, so a server that accepts then drops is not hammered. */
+const STABLE_CONNECTION_MS = 60_000;
 
 export interface WebSocketLike {
-  addEventListener(type: 'open' | 'error', listener: () => void): void;
+  addEventListener(type: 'open', listener: () => void): void;
+  addEventListener(type: 'error', listener: (event: { message?: unknown }) => void): void;
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   addEventListener(
     type: 'close',
@@ -55,6 +58,7 @@ export class LocationSocket {
   private pingTimer?: NodeJS.Timeout;
   private pongTimer?: NodeJS.Timeout;
   private reconnectTimer?: NodeJS.Timeout;
+  private stableTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly locationId: string,
@@ -129,7 +133,13 @@ export class LocationSocket {
         );
       }
     });
-    ws.addEventListener('error', () => undefined);
+    ws.addEventListener('error', (event) => {
+      if (this.ws === ws) {
+        const detail =
+          typeof event.message === 'string' && event.message ? `: ${event.message}` : '';
+        this.log.debug(`${this.locationName}: live updates connection error${detail}`);
+      }
+    });
   }
 
   /** Resolves to `undefined` when no token could be obtained; the caller should give up on this attempt. */
@@ -204,7 +214,9 @@ export class LocationSocket {
     }
     this.subscribed = true;
     clearTimeout(this.subscribeTimer);
-    this.reconnectDelayMs = RECONNECT_MIN_MS;
+    this.stableTimer = setTimeout(() => {
+      this.reconnectDelayMs = RECONNECT_MIN_MS;
+    }, STABLE_CONNECTION_MS);
     if (this.failures > 0) {
       this.log.info(`${this.locationName}: live updates from AprilAire reconnected`);
     } else {
@@ -269,6 +281,7 @@ export class LocationSocket {
 
   private clearConnectionTimers(): void {
     clearTimeout(this.subscribeTimer);
+    clearTimeout(this.stableTimer);
     clearInterval(this.pingTimer);
     clearTimeout(this.pongTimer);
   }

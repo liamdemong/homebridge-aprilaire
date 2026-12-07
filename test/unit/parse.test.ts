@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import {
   parseDehumidifierSettings,
   parseDehumidifierStatus,
@@ -46,12 +47,17 @@ describe('parseHierarchy', () => {
   });
 
   it('tolerates missing or malformed sections', () => {
-    assert.deepEqual(parseHierarchy(undefined).devices, []);
-    assert.deepEqual(parseHierarchy({ locations: 'nope' }).devices, []);
+    assert.deepEqual(parseHierarchy({ locations: [] }).devices, []);
     assert.deepEqual(
       parseHierarchy({ locations: [{ rooms: [{ devices: [{ access: 'manage' }] }] }] }).devices,
       [],
     );
+  });
+
+  it('rejects a response without a locations list instead of reading it as an empty account', () => {
+    assert.throws(() => parseHierarchy(undefined), AprilAireRequestError);
+    assert.throws(() => parseHierarchy({}), AprilAireRequestError);
+    assert.throws(() => parseHierarchy({ locations: 'nope' }), AprilAireRequestError);
   });
 });
 

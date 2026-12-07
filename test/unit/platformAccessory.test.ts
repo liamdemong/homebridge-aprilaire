@@ -6,6 +6,7 @@ import type { DehumidifierSettings, DehumidifierStatus } from '../../src/aprilai
 import {
   AprilAireDehumidifierAccessory,
   type DehumidifierContext,
+  SETPOINT_DEBOUNCE_MS,
 } from '../../src/platformAccessory.js';
 import { createAccessoryHost, createPlatformAccessory, FakeClient, hap } from './fakeHomebridge.js';
 
@@ -19,6 +20,10 @@ afterEach(() => {
   }
   mock.timers.reset();
 });
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
 
 function settings(overrides: Partial<DehumidifierSettings> = {}): DehumidifierSettings {
   return { asOf: '2026-03-24T00:00:01.000Z', mode: 'on', humiditySetpoint: 52, ...overrides };
@@ -162,30 +167,123 @@ describe('AprilAireDehumidifierAccessory', () => {
     assert.deepEqual(client.writes, []);
   });
 
-  it('sets the humidity target', async () => {
+  it('sets the humidity target once the slider rests', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
     const { client, service } = setUp();
     const threshold = service.getCharacteristic(
       Characteristic.RelativeHumidityDehumidifierThreshold,
     );
 
     await threshold.handleSetRequest(45);
+    assert.equal(threshold.value, 45);
+    assert.deepEqual(client.writes, []);
+
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    await flush();
     assert.deepEqual(client.writes, [['dehum-001', 'humiditySetpoint', 45]]);
     assert.equal(threshold.value, 45);
   });
 
-  it('restores the previous value and reports no response when a write fails', async () => {
+  it('sends only the last humidity target while the slider moves', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, entries, service } = setUp();
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+
+    for (const value of [50, 48, 46, 45]) {
+      await threshold.handleSetRequest(value);
+      mock.timers.tick(SETPOINT_DEBOUNCE_MS - 1);
+    }
+    assert.deepEqual(client.writes, []);
+    mock.timers.tick(1);
+    await flush();
+    assert.deepEqual(client.writes, [['dehum-001', 'humiditySetpoint', 45]]);
+    assert.equal(
+      entries.filter((e) => e.message.includes('HomeKit asked to set the humidity target')).length,
+      1,
+    );
+  });
+
+  it('restores the reported value when a humidity target write fails', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
     const { client, entries, service } = setUp();
     client.writeError = new AprilAireRequestError('HTTP 500', 500);
     const threshold = service.getCharacteristic(
       Characteristic.RelativeHumidityDehumidifierThreshold,
     );
 
+    await threshold.handleSetRequest(45);
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    await flush();
+    assert.equal(threshold.value, 52);
+    assert.ok(entries.some((e) => e.level === 'error' && e.message.includes('humiditySetpoint')));
+  });
+
+  it('restores the previous value and reports no response when a power write fails', async () => {
+    const { client, entries, service } = setUp();
+    client.writeError = new AprilAireRequestError('HTTP 500', 500);
+    const active = service.getCharacteristic(Characteristic.Active);
+
     await assert.rejects(
-      threshold.handleSetRequest(45),
+      active.handleSetRequest(Characteristic.Active.INACTIVE),
       (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
     );
-    assert.equal(threshold.value, 52);
+    assert.equal(active.value, Characteristic.Active.ACTIVE);
     assert.ok(entries.some((e) => e.level === 'error'));
+  });
+
+  it('keeps a newer humidity target when an earlier write fails, and sends them in order', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, service } = setUp();
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    let release!: () => void;
+    client.writeGate = new Promise((resolve) => (release = resolve));
+    client.writeErrors = [new AprilAireRequestError('HTTP 500', 500)];
+
+    await threshold.handleSetRequest(45);
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    await flush();
+    await threshold.handleSetRequest(47);
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    await flush();
+    assert.deepEqual(
+      client.writes.map(([, , value]) => value),
+      [45],
+      'the second write waits for the first',
+    );
+
+    release();
+    await flush();
+    await flush();
+    assert.deepEqual(
+      client.writes.map(([, , value]) => value),
+      [45, 47],
+    );
+    assert.equal(threshold.value, 47);
+  });
+
+  it('does not fall back to an earlier write that also failed', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { client, service } = setUp();
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    let release!: () => void;
+    client.writeGate = new Promise((resolve) => (release = resolve));
+    client.writeError = new AprilAireRequestError('HTTP 500', 500);
+
+    await threshold.handleSetRequest(45);
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    await flush();
+    await threshold.handleSetRequest(47);
+    mock.timers.tick(SETPOINT_DEBOUNCE_MS);
+    release();
+    await flush();
+    await flush();
+    assert.equal(threshold.value, 52);
   });
 
   it('hands sign-in failures during a write to the platform', async () => {

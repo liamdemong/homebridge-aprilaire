@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { AprilAireRateLimitError, AprilAireRequestError, errorMessage } from './errors.js';
+import { withTimeout } from './timeout.js';
 import {
   parseDehumidifierSettings,
   parseDehumidifierStatus,
@@ -42,12 +43,33 @@ export function rateLimitRetryMs(response: Response, now = Date.now()): number {
   return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.max(MIN_RATE_LIMIT_RETRY_MS, delayMs));
 }
 
+/** Releases the connection of a response that will not be read; undici otherwise holds it until garbage collection. */
+async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The connection is being dropped either way.
+  }
+}
+
 export interface AprilAireClientOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
   timeoutMs?: number;
   maxAttempts?: number;
   retryDelayMs?: number;
+  /**
+   * Total time a settings write may take, sign-in included. HAP-NodeJS gives up on a HomeKit write after 10 seconds,
+   * so writes are not retried and must finish well inside that.
+   */
+  writeTimeoutMs?: number;
+}
+
+interface RequestOptions {
+  body?: unknown;
+  maxAttempts: number;
+  /** Epoch ms after which the request fails instead of waiting or retrying. */
+  deadline?: number;
 }
 
 export class AprilAireClient {
@@ -56,6 +78,7 @@ export class AprilAireClient {
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
+  private readonly writeTimeoutMs: number;
   private rateLimitedUntil = 0;
 
   constructor(
@@ -67,27 +90,31 @@ export class AprilAireClient {
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxAttempts = options.maxAttempts ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
+    this.writeTimeoutMs = options.writeTimeoutMs ?? 8_000;
+  }
+
+  /** How long until requests are allowed again after HTTP 429; 0 when they are allowed now. */
+  rateLimitRemainingMs(now = Date.now()): number {
+    return Math.max(0, this.rateLimitedUntil - now);
   }
 
   async getHierarchy(): Promise<Hierarchy> {
-    return parseHierarchy(await this.request('GET', '/hierarchy'));
+    return parseHierarchy(await this.read('/hierarchy'));
   }
 
   async getDeviceInfo(deviceId: string): Promise<DeviceInfo> {
-    return parseDeviceInfo(await this.request('GET', `/${encodeURIComponent(deviceId)}/status`));
+    return parseDeviceInfo(await this.read(`/${encodeURIComponent(deviceId)}/status`));
   }
 
   async getDehumidifierStatus(deviceId: string): Promise<DehumidifierStatus> {
     return parseDehumidifierStatus(
-      await this.request('GET', `/${encodeURIComponent(deviceId)}/status/dehumidifier`),
+      await this.read(`/${encodeURIComponent(deviceId)}/status/dehumidifier`),
     );
   }
 
   /** Resolves to `undefined` for devices that are not dehumidifiers. */
   async getDehumidifierSettings(deviceId: string): Promise<DehumidifierSettings | undefined> {
-    return parseDehumidifierSettings(
-      await this.request('GET', `/${encodeURIComponent(deviceId)}/settings`),
-    );
+    return parseDehumidifierSettings(await this.read(`/${encodeURIComponent(deviceId)}/settings`));
   }
 
   async setMode(deviceId: string, mode: 'on' | 'off'): Promise<void> {
@@ -109,19 +136,33 @@ export class AprilAireClient {
 
   private async patchSettings(deviceId: string, patch: DehumidifierSettingsPatch): Promise<void> {
     await this.request('PATCH', `/${encodeURIComponent(deviceId)}/settings`, {
-      dehumidifier: patch,
+      body: { dehumidifier: patch },
+      maxAttempts: 1,
+      deadline: Date.now() + this.writeTimeoutMs,
     });
   }
 
-  private async request(method: 'GET' | 'PATCH', path: string, body?: unknown): Promise<unknown> {
+  private read(path: string): Promise<unknown> {
+    return this.request('GET', path, { maxAttempts: this.maxAttempts });
+  }
+
+  private async request(
+    method: 'GET' | 'PATCH',
+    path: string,
+    { body, maxAttempts, deadline }: RequestOptions,
+  ): Promise<unknown> {
     const url = `${this.baseUrl}${path}`;
+    const remainingMs = () => (deadline === undefined ? Infinity : deadline - Date.now());
     let refreshedAuth = false;
     let attempt = 0;
 
     for (;;) {
       attempt++;
       this.throwIfRateLimited();
-      const token = await this.auth.getIdToken();
+      const tokenPromise = this.auth.getIdToken();
+      const token = await (deadline === undefined
+        ? tokenPromise
+        : withTimeout(tokenPromise, Math.max(0, remainingMs()), `${method} ${path} sign-in`));
 
       let response: Response;
       try {
@@ -133,29 +174,32 @@ export class AprilAireClient {
             ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: AbortSignal.timeout(this.timeoutMs),
+          signal: AbortSignal.timeout(Math.max(0, Math.min(this.timeoutMs, remainingMs()))),
         });
       } catch (err) {
-        if (attempt < this.maxAttempts) {
+        if (attempt < maxAttempts) {
           await sleep(this.retryDelayMs * attempt);
           continue;
         }
         throw new AprilAireRequestError(
-          `${method} ${path} failed after ${attempt} attempts: ${errorMessage(err)}`,
+          `${method} ${path} failed after ${attempt} ${attempt === 1 ? 'attempt' : 'attempts'}: ${errorMessage(err)}`,
           undefined,
           { cause: err },
         );
       }
 
       if (response.status === 401) {
-        if (!refreshedAuth) {
+        await discardBody(response);
+        if (!refreshedAuth && remainingMs() > 0) {
           refreshedAuth = true;
           attempt--;
           this.auth.invalidate();
           continue;
         }
         throw new AprilAireRequestError(
-          `${method} ${path} was rejected as unauthorized after signing in again`,
+          refreshedAuth
+            ? `${method} ${path} was rejected as unauthorized after signing in again`
+            : `${method} ${path} was rejected as unauthorized with no time left to sign in again`,
           response.status,
         );
       }
@@ -171,7 +215,8 @@ export class AprilAireClient {
         );
       }
 
-      if (response.status >= 500 && attempt < this.maxAttempts) {
+      if (response.status >= 500 && attempt < maxAttempts) {
+        await discardBody(response);
         await sleep(this.retryDelayMs * attempt);
         continue;
       }

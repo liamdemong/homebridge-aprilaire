@@ -15,7 +15,8 @@ import type {
   DeviceInfo,
   Hierarchy,
 } from '../../src/aprilaire/types.js';
-import type { AprilAirePlatform, LiveUpdates, PlatformClient } from '../../src/platform.js';
+import type { LiveUpdates, PlatformClient } from '../../src/platform.js';
+import type { AccessoryHost } from '../../src/platformAccessory.js';
 import {
   deviceStatusPayload,
   hierarchyPayload,
@@ -99,7 +100,8 @@ export function createAccessoryHost(staleAfterMs = 5 * 60_000) {
     },
     handleRateLimit: () => undefined,
   };
-  return { platform: host as unknown as AprilAirePlatform, host, entries, authFailures };
+  const platform: AccessoryHost = host;
+  return { platform, host, entries, authFailures };
 }
 
 export class FakeLiveUpdates implements LiveUpdates {
@@ -178,21 +180,40 @@ export class FakeClient implements PlatformClient {
   info: DeviceInfo = parseDeviceInfo(deviceStatusPayload());
   hierarchyError?: Error;
   writeError?: Error;
+  /** Errors for the next writes, in order; after they run out, `writeError` applies. */
+  writeErrors: Array<Error | undefined> = [];
+  /** When set, writes wait for it after being recorded. */
+  writeGate?: Promise<void>;
+  rateLimitMs = 0;
   writes: Array<[string, string, unknown]> = [];
+  /** Device IDs whose status was read, i.e. polls and full discovery reads. */
   reads: string[] = [];
+  settingsReads: string[] = [];
+  infoReads: string[] = [];
+  hierarchyReads = 0;
+  /** When set, `getHierarchy` waits for it, so a test can act while discovery is in progress. */
+  hierarchyGate?: Promise<void>;
+
+  rateLimitRemainingMs() {
+    return this.rateLimitMs;
+  }
 
   async getHierarchy() {
+    this.hierarchyReads++;
+    await this.hierarchyGate;
     if (this.hierarchyError) {
       throw this.hierarchyError;
     }
     return this.hierarchy;
   }
 
-  async getDeviceInfo() {
+  async getDeviceInfo(deviceId: string) {
+    this.infoReads.push(deviceId);
     return this.info;
   }
 
   async getDehumidifierSettings(deviceId: string) {
+    this.settingsReads.push(deviceId);
     const settings = this.settings.get(deviceId);
     if (settings instanceof Error) {
       throw settings;
@@ -206,16 +227,19 @@ export class FakeClient implements PlatformClient {
   }
 
   async setMode(deviceId: string, mode: 'on' | 'off') {
-    this.writes.push([deviceId, 'mode', mode]);
-    if (this.writeError) {
-      throw this.writeError;
-    }
+    await this.write([deviceId, 'mode', mode]);
   }
 
   async setHumiditySetpoint(deviceId: string, setpoint: number) {
-    this.writes.push([deviceId, 'humiditySetpoint', setpoint]);
-    if (this.writeError) {
-      throw this.writeError;
+    await this.write([deviceId, 'humiditySetpoint', setpoint]);
+  }
+
+  private async write(write: [string, string, unknown]) {
+    this.writes.push(write);
+    const error = this.writeErrors.length > 0 ? this.writeErrors.shift() : this.writeError;
+    await this.writeGate;
+    if (error) {
+      throw error;
     }
   }
 }
