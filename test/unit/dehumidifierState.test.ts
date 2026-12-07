@@ -46,24 +46,37 @@ describe('activity mapping', () => {
 
   it('falls back to equipment state when no mode is reported', () => {
     assert.equal(activity(settings({ mode: undefined }), status()), 'inactive');
-    assert.equal(activity(settings({ mode: undefined }), status({ isCompOn: true })), 'dehumidifying');
+    assert.equal(
+      activity(settings({ mode: undefined }), status({ isCompOn: true })),
+      'dehumidifying',
+    );
   });
 });
 
 describe('humidity values', () => {
   it('prefers the controlling sensor, then a reporting sensor', () => {
-    assert.equal(currentHumidity(status({
-      humSensors: [
-        { uid: 1, reading: 60, isControlling: false, status: 'reporting' },
-        { uid: 2, reading: 47, isControlling: true, status: 'reporting' },
-      ],
-    })), 47);
-    assert.equal(currentHumidity(status({
-      humSensors: [
-        { uid: 1, reading: 60, isControlling: false, status: 'notReporting' },
-        { uid: 2, reading: 51, isControlling: false, status: 'reporting' },
-      ],
-    })), 51);
+    assert.equal(
+      currentHumidity(
+        status({
+          humSensors: [
+            { uid: 1, reading: 60, isControlling: false, status: 'reporting' },
+            { uid: 2, reading: 47, isControlling: true, status: 'reporting' },
+          ],
+        }),
+      ),
+      47,
+    );
+    assert.equal(
+      currentHumidity(
+        status({
+          humSensors: [
+            { uid: 1, reading: 60, isControlling: false, status: 'notReporting' },
+            { uid: 2, reading: 51, isControlling: false, status: 'reporting' },
+          ],
+        }),
+      ),
+      51,
+    );
     assert.equal(currentHumidity(status({ humSensors: [] })), undefined);
   });
 
@@ -94,12 +107,19 @@ describe('capabilities', () => {
   });
 
   it('hides controls the unit does not report', () => {
-    assert.deepEqual(capabilities('manage', settings({ mode: undefined, humiditySetpoint: undefined }), status({ filterService: undefined })), {
-      canSetPower: false,
-      hasTarget: false,
-      canSetTarget: false,
-      hasFilter: false,
-    });
+    assert.deepEqual(
+      capabilities(
+        'manage',
+        settings({ mode: undefined, humiditySetpoint: undefined }),
+        status({ filterService: undefined }),
+      ),
+      {
+        canSetPower: false,
+        hasTarget: false,
+        canSetTarget: false,
+        hasFilter: false,
+      },
+    );
   });
 });
 
@@ -116,21 +136,33 @@ describe('reconcileSettings', () => {
   });
 
   it('confirms the write once the unit reports the new value', () => {
-    const result = reconcileSettings(settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'off' }), pending, now);
+    const result = reconcileSettings(
+      settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'off' }),
+      pending,
+      now,
+    );
     assert.equal(result.settings.mode, 'off');
     assert.deepEqual(result.pending, {});
     assert.deepEqual(result.unapplied, []);
   });
 
   it('accepts the reported value when a newer snapshot disagrees', () => {
-    const result = reconcileSettings(settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'on' }), pending, now);
+    const result = reconcileSettings(
+      settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'on' }),
+      pending,
+      now,
+    );
     assert.equal(result.settings.mode, 'on');
     assert.deepEqual(result.pending, {});
     assert.deepEqual(result.unapplied, ['mode']);
   });
 
   it('gives up on the write after the deadline', () => {
-    const result = reconcileSettings(settings({ asOf: baseAsOf, mode: 'on' }), pending, now + 30_000);
+    const result = reconcileSettings(
+      settings({ asOf: baseAsOf, mode: 'on' }),
+      pending,
+      now + 30_000,
+    );
     assert.equal(result.settings.mode, 'on');
     assert.deepEqual(result.unapplied, ['mode']);
   });
@@ -140,14 +172,22 @@ describe('reconcileSettings', () => {
       ...pending,
       humiditySetpoint: { value: 45, baseAsOf, deadline: now + 30_000 },
     };
-    const result = reconcileSettings(settings({ asOf: baseAsOf, mode: 'off', humiditySetpoint: 52 }), both, now);
+    const result = reconcileSettings(
+      settings({ asOf: baseAsOf, mode: 'off', humiditySetpoint: 52 }),
+      both,
+      now,
+    );
     assert.equal(result.settings.mode, 'off');
     assert.equal(result.settings.humiditySetpoint, 45);
     assert.deepEqual(Object.keys(result.pending), ['humiditySetpoint']);
   });
 
   it('only lets a newer update refute fields it actually reports', () => {
-    const incoming = settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'on', humiditySetpoint: 48 });
+    const incoming = settings({
+      asOf: '2026-03-24T00:00:09.000Z',
+      mode: 'on',
+      humiditySetpoint: 48,
+    });
     const result = reconcileSettings(incoming, pending, now, ['humiditySetpoint']);
     assert.equal(result.settings.mode, 'off');
     assert.equal(result.settings.humiditySetpoint, 48);
@@ -158,11 +198,14 @@ describe('reconcileSettings', () => {
 
 describe('merging push updates', () => {
   it('changes only the fields an update carries', () => {
-    assert.deepEqual(mergeSettings(settings(), '2026-03-24T00:00:09.000Z', { humiditySetpoint: 48 }), {
-      asOf: '2026-03-24T00:00:09.000Z',
-      mode: 'on',
-      humiditySetpoint: 48,
-    });
+    assert.deepEqual(
+      mergeSettings(settings(), '2026-03-24T00:00:09.000Z', { humiditySetpoint: 48 }),
+      {
+        asOf: '2026-03-24T00:00:09.000Z',
+        mode: 'on',
+        humiditySetpoint: 48,
+      },
+    );
     assert.deepEqual(mergeStatus(status(), '2026-03-24T00:00:09.000Z', { isCompOn: true }), {
       ...status(),
       asOf: '2026-03-24T00:00:09.000Z',

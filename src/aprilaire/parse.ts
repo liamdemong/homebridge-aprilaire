@@ -177,22 +177,24 @@ export function parseSocketUpdate(data: unknown): SocketUpdate | undefined {
   }
   const asOf = asString(body.asOf);
   switch (body._type) {
-  case 'DeviceSettings': {
-    const settings = parseSettingsUpdate(body);
-    return settings && { type: 'settings', deviceId, asOf, settings };
-  }
-  case 'DehumidifierStatus':
-    return { type: 'status', deviceId, asOf, status: parseStatusUpdate(body) };
-  case 'DeviceEvent': {
-    const occurred = asString(body.occurred);
-    if (body.type !== 'offline' || !occurred) {
-      return undefined;
+    case 'DeviceSettings': {
+      const settings = parseSettingsUpdate(body);
+      return settings && { type: 'settings', deviceId, asOf, settings };
     }
-    const rescinded = asString(body.rescinded);
-    return rescinded ? { type: 'offline', deviceId, occurred, rescinded } : { type: 'offline', deviceId, occurred };
-  }
-  default:
-    return undefined;
+    case 'DehumidifierStatus':
+      return { type: 'status', deviceId, asOf, status: parseStatusUpdate(body) };
+    case 'DeviceEvent': {
+      const occurred = asString(body.occurred);
+      if (body.type !== 'offline' || !occurred) {
+        return undefined;
+      }
+      const rescinded = asString(body.rescinded);
+      return rescinded
+        ? { type: 'offline', deviceId, occurred, rescinded }
+        : { type: 'offline', deviceId, occurred };
+    }
+    default:
+      return undefined;
   }
 }
 
@@ -224,6 +226,8 @@ export function parseSocketFrame(text: string): SocketFrame {
   }
   return {
     kind: 'updates',
-    updates: data.map(parseSocketUpdate).filter((update): update is SocketUpdate => update !== undefined),
+    updates: data
+      .map(parseSocketUpdate)
+      .filter((update): update is SocketUpdate => update !== undefined),
   };
 }

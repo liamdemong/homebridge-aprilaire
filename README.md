@@ -18,13 +18,13 @@ The dehumidifier does not expose a local network API, so the plugin signs in to 
 
 Each dehumidifier on your account appears as a **Dehumidifier** accessory:
 
-| HomeKit control | AprilAire setting |
-| --- | --- |
-| Power on/off | Dehumidifier mode (`on` / `off`; `auto` shows as on) |
-| Humidity target (40–80%) | Internal humidity setpoint |
-| Current humidity | The controlling humidity sensor |
-| Status (idle / dehumidifying) | Whether the compressor is running |
-| Filter change indicator | Filter service reminder |
+| HomeKit control               | AprilAire setting                                    |
+| ----------------------------- | ---------------------------------------------------- |
+| Power on/off                  | Dehumidifier mode (`on` / `off`; `auto` shows as on) |
+| Humidity target (40–80%)      | Internal humidity setpoint                           |
+| Current humidity              | The controlling humidity sensor                      |
+| Status (idle / dehumidifying) | Whether the compressor is running                    |
+| Filter change indicator       | Filter service reminder                              |
 
 Controls only appear when the AprilAire cloud reports them for your unit:
 
@@ -55,10 +55,10 @@ Configure the plugin in the Homebridge UI, or add this to the `platforms` sectio
 }
 ```
 
-| Option | Required | Description |
-| --- | --- | --- |
-| `username` | Yes | Healthy Air app email |
-| `password` | Yes | Healthy Air app password |
+| Option     | Required | Description              |
+| ---------- | -------- | ------------------------ |
+| `username` | Yes      | Healthy Air app email    |
+| `password` | Yes      | Healthy Air app password |
 
 Your password is stored in Homebridge's `config.json`, like other cloud-based plugins.
 

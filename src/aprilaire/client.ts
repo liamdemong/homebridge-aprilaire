@@ -1,7 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { AprilAireRateLimitError, AprilAireRequestError, errorMessage } from './errors.js';
-import { parseDehumidifierSettings, parseDehumidifierStatus, parseDeviceInfo, parseHierarchy } from './parse.js';
+import {
+  parseDehumidifierSettings,
+  parseDehumidifierStatus,
+  parseDeviceInfo,
+  parseHierarchy,
+} from './parse.js';
 import {
   DEVICE_API_BASE,
   HUMIDITY_SETPOINT_MAX,
@@ -73,12 +78,16 @@ export class AprilAireClient {
   }
 
   async getDehumidifierStatus(deviceId: string): Promise<DehumidifierStatus> {
-    return parseDehumidifierStatus(await this.request('GET', `/${encodeURIComponent(deviceId)}/status/dehumidifier`));
+    return parseDehumidifierStatus(
+      await this.request('GET', `/${encodeURIComponent(deviceId)}/status/dehumidifier`),
+    );
   }
 
   /** Resolves to `undefined` for devices that are not dehumidifiers. */
   async getDehumidifierSettings(deviceId: string): Promise<DehumidifierSettings | undefined> {
-    return parseDehumidifierSettings(await this.request('GET', `/${encodeURIComponent(deviceId)}/settings`));
+    return parseDehumidifierSettings(
+      await this.request('GET', `/${encodeURIComponent(deviceId)}/settings`),
+    );
   }
 
   async setMode(deviceId: string, mode: 'on' | 'off'): Promise<void> {
@@ -86,14 +95,22 @@ export class AprilAireClient {
   }
 
   async setHumiditySetpoint(deviceId: string, setpoint: number): Promise<void> {
-    if (!Number.isInteger(setpoint) || setpoint < HUMIDITY_SETPOINT_MIN || setpoint > HUMIDITY_SETPOINT_MAX) {
-      throw new RangeError(`Humidity setpoint must be a whole number from ${HUMIDITY_SETPOINT_MIN} to ${HUMIDITY_SETPOINT_MAX}, got ${setpoint}`);
+    if (
+      !Number.isInteger(setpoint) ||
+      setpoint < HUMIDITY_SETPOINT_MIN ||
+      setpoint > HUMIDITY_SETPOINT_MAX
+    ) {
+      throw new RangeError(
+        `Humidity setpoint must be a whole number from ${HUMIDITY_SETPOINT_MIN} to ${HUMIDITY_SETPOINT_MAX}, got ${setpoint}`,
+      );
     }
     await this.patchSettings(deviceId, { humiditySetpoint: setpoint });
   }
 
   private async patchSettings(deviceId: string, patch: DehumidifierSettingsPatch): Promise<void> {
-    await this.request('PATCH', `/${encodeURIComponent(deviceId)}/settings`, { dehumidifier: patch });
+    await this.request('PATCH', `/${encodeURIComponent(deviceId)}/settings`, {
+      dehumidifier: patch,
+    });
   }
 
   private async request(method: 'GET' | 'PATCH', path: string, body?: unknown): Promise<unknown> {
@@ -111,8 +128,8 @@ export class AprilAireClient {
         response = await this.fetch(url, {
           method,
           headers: {
-            'Accept': 'application/json',
-            'Authorization': `Bearer ${token}`,
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
             ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
@@ -123,7 +140,11 @@ export class AprilAireClient {
           await sleep(this.retryDelayMs * attempt);
           continue;
         }
-        throw new AprilAireRequestError(`${method} ${path} failed after ${attempt} attempts: ${errorMessage(err)}`, undefined, { cause: err });
+        throw new AprilAireRequestError(
+          `${method} ${path} failed after ${attempt} attempts: ${errorMessage(err)}`,
+          undefined,
+          { cause: err },
+        );
       }
 
       if (response.status === 401) {
@@ -133,7 +154,10 @@ export class AprilAireClient {
           this.auth.invalidate();
           continue;
         }
-        throw new AprilAireRequestError(`${method} ${path} was rejected as unauthorized after signing in again`, response.status);
+        throw new AprilAireRequestError(
+          `${method} ${path} was rejected as unauthorized after signing in again`,
+          response.status,
+        );
       }
 
       if (response.status === 429) {
@@ -154,7 +178,10 @@ export class AprilAireClient {
 
       const text = await response.text();
       if (!response.ok) {
-        throw new AprilAireRequestError(`${method} ${path} failed with HTTP ${response.status}: ${text.slice(0, 200)}`, response.status);
+        throw new AprilAireRequestError(
+          `${method} ${path} failed with HTTP ${response.status}: ${text.slice(0, 200)}`,
+          response.status,
+        );
       }
       if (text.trim() === '') {
         return undefined;
@@ -162,7 +189,11 @@ export class AprilAireClient {
       try {
         return JSON.parse(text);
       } catch (err) {
-        throw new AprilAireRequestError(`${method} ${path} returned a response that is not JSON`, response.status, { cause: err });
+        throw new AprilAireRequestError(
+          `${method} ${path} returned a response that is not JSON`,
+          response.status,
+          { cause: err },
+        );
       }
     }
   }

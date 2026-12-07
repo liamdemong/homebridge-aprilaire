@@ -1,4 +1,10 @@
-import type { Characteristic, CharacteristicValue, Logging, PlatformAccessory, Service } from 'homebridge';
+import type {
+  Characteristic,
+  CharacteristicValue,
+  Logging,
+  PlatformAccessory,
+  Service,
+} from 'homebridge';
 
 import type { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
@@ -28,7 +34,10 @@ import {
 } from './dehumidifierState.js';
 import type { AprilAirePlatform } from './platform.js';
 
-export type DehumidifierApi = Pick<AprilAireClient, 'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'>;
+export type DehumidifierApi = Pick<
+  AprilAireClient,
+  'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'
+>;
 
 export interface DehumidifierContext {
   deviceId: string;
@@ -85,22 +94,26 @@ export class AprilAireDehumidifierAccessory {
     this.status = initial.status;
     this.capabilities = capabilities(this.device.access, this.settings, this.status);
 
-    this.accessory.getService(Service.AccessoryInformation)!
+    this.accessory
+      .getService(Service.AccessoryInformation)!
       .setCharacteristic(Characteristic.Manufacturer, 'AprilAire')
       .setCharacteristic(Characteristic.Model, this.device.model || 'Dehumidifier')
       .setCharacteristic(Characteristic.SerialNumber, this.device.deviceId)
       .setCharacteristic(Characteristic.FirmwareRevision, this.device.firmwareRev || '0');
 
-    this.service = this.accessory.getService(Service.HumidifierDehumidifier)
-      || this.accessory.addService(Service.HumidifierDehumidifier);
+    this.service =
+      this.accessory.getService(Service.HumidifierDehumidifier) ||
+      this.accessory.addService(Service.HumidifierDehumidifier);
     this.service.setCharacteristic(Characteristic.Name, this.device.displayName);
 
-    this.service.getCharacteristic(Characteristic.Active)
+    this.service
+      .getCharacteristic(Characteristic.Active)
       .setProps({ perms: this.perms(this.capabilities.canSetPower) })
       .onGet(() => this.readActive())
       .onSet((value) => this.setActive(value));
 
-    this.service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState)
+    this.service
+      .getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState)
       .setProps({
         validValues: [
           Characteristic.CurrentHumidifierDehumidifierState.INACTIVE,
@@ -111,7 +124,8 @@ export class AprilAireDehumidifierAccessory {
       .onGet(() => this.readCurrentState());
 
     const dehumidifierOnly = Characteristic.TargetHumidifierDehumidifierState.DEHUMIDIFIER;
-    this.service.getCharacteristic(Characteristic.TargetHumidifierDehumidifierState)
+    this.service
+      .getCharacteristic(Characteristic.TargetHumidifierDehumidifierState)
       .updateValue(dehumidifierOnly)
       .setProps({ validValues: [dehumidifierOnly] })
       .onGet(() => dehumidifierOnly)
@@ -122,11 +136,13 @@ export class AprilAireDehumidifierAccessory {
         }
       });
 
-    this.service.getCharacteristic(Characteristic.CurrentRelativeHumidity)
+    this.service
+      .getCharacteristic(Characteristic.CurrentRelativeHumidity)
       .onGet(() => this.readCurrentHumidity());
 
     if (this.capabilities.hasTarget) {
-      this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
+      this.service
+        .getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
         .updateValue(targetHumidity(this.settings) ?? HUMIDITY_SETPOINT_MIN)
         .setProps({
           minValue: HUMIDITY_SETPOINT_MIN,
@@ -136,15 +152,21 @@ export class AprilAireDehumidifierAccessory {
         })
         .onGet(() => this.readTargetHumidity())
         .onSet((value) => this.setTargetHumidity(value));
-    } else if (this.service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)) {
-      this.service.removeCharacteristic(this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold));
+    } else if (
+      this.service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
+    ) {
+      this.service.removeCharacteristic(
+        this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold),
+      );
     }
 
     const existingFilter = this.accessory.getService(Service.FilterMaintenance);
     if (this.capabilities.hasFilter) {
-      this.filterService = existingFilter
-        || this.accessory.addService(Service.FilterMaintenance, `${this.device.displayName} Filter`);
-      this.filterService.getCharacteristic(Characteristic.FilterChangeIndication)
+      this.filterService =
+        existingFilter ||
+        this.accessory.addService(Service.FilterMaintenance, `${this.device.displayName} Filter`);
+      this.filterService
+        .getCharacteristic(Characteristic.FilterChangeIndication)
         .onGet(() => this.readFilterChange());
       this.service.addLinkedService(this.filterService);
     } else if (existingFilter) {
@@ -188,7 +210,9 @@ export class AprilAireDehumidifierAccessory {
       }
       if (!this.pollFailing) {
         this.pollFailing = true;
-        this.log.warn(`${this.device.displayName}: could not read state from AprilAire: ${errorMessage(err)}`);
+        this.log.warn(
+          `${this.device.displayName}: could not read state from AprilAire: ${errorMessage(err)}`,
+        );
       } else {
         this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(err)}`);
       }
@@ -208,19 +232,27 @@ export class AprilAireDehumidifierAccessory {
   /** Applies a push update, which only carries the fields that changed. */
   applyUpdate(update: DeviceUpdate): void {
     switch (update.type) {
-    case 'settings':
-      this.update(mergeSettings(this.reported, update.asOf, update.settings), Object.keys(update.settings) as PendingField[], undefined);
-      return;
-    case 'status':
-      this.update(undefined, [], mergeStatus(this.status, update.asOf, update.status));
-      return;
-    case 'offline':
-      this.applyConnectivity(update.occurred, update.rescinded);
-      return;
+      case 'settings':
+        this.update(
+          mergeSettings(this.reported, update.asOf, update.settings),
+          Object.keys(update.settings) as PendingField[],
+          undefined,
+        );
+        return;
+      case 'status':
+        this.update(undefined, [], mergeStatus(this.status, update.asOf, update.status));
+        return;
+      case 'offline':
+        this.applyConnectivity(update.occurred, update.rescinded);
+        return;
     }
   }
 
-  private update(settings: DehumidifierSettings | undefined, observed: readonly PendingField[], status: DehumidifierStatus | undefined): void {
+  private update(
+    settings: DehumidifierSettings | undefined,
+    observed: readonly PendingField[],
+    status: DehumidifierStatus | undefined,
+  ): void {
     const before = this.homeKitView();
     if (settings) {
       this.reported = settings;
@@ -228,9 +260,16 @@ export class AprilAireDehumidifierAccessory {
     if (status) {
       this.status = status;
     }
-    const result = reconcileSettings(this.reported, this.pending, Date.now(), settings ? observed : []);
+    const result = reconcileSettings(
+      this.reported,
+      this.pending,
+      Date.now(),
+      settings ? observed : [],
+    );
     for (const field of result.unapplied) {
-      this.log.warn(`${this.device.displayName}: the dehumidifier did not apply the ${field} change from HomeKit; showing its reported value instead`);
+      this.log.warn(
+        `${this.device.displayName}: the dehumidifier did not apply the ${field} change from HomeKit; showing its reported value instead`,
+      );
     }
     this.pending = result.pending;
     this.settings = result.settings;
@@ -238,7 +277,11 @@ export class AprilAireDehumidifierAccessory {
     if (!this.hasPendingWrites()) {
       this.clearConfirmTimers();
     }
-    if (this.offlineSince !== undefined && (isNewer(this.reported.asOf, this.offlineSince) || isNewer(this.status.asOf, this.offlineSince))) {
+    if (
+      this.offlineSince !== undefined &&
+      (isNewer(this.reported.asOf, this.offlineSince) ||
+        isNewer(this.status.asOf, this.offlineSince))
+    ) {
       this.setOnline();
     }
     this.logObservedChange(before, this.homeKitView());
@@ -277,7 +320,9 @@ export class AprilAireDehumidifierAccessory {
 
   private perms(writable: boolean) {
     const { Perms } = this.platform.api.hap;
-    return writable ? [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY] : [Perms.PAIRED_READ, Perms.NOTIFY];
+    return writable
+      ? [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY]
+      : [Perms.PAIRED_READ, Perms.NOTIFY];
   }
 
   /** Sends a characteristic value only when HomeKit does not already have it, including after a No Response status. */
@@ -309,21 +354,38 @@ export class AprilAireDehumidifierAccessory {
     }
     const { Characteristic } = this.platform;
     this.publish(this.service.getCharacteristic(Characteristic.Active), this.activeValue());
-    this.publish(this.service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState), this.currentStateValue());
+    this.publish(
+      this.service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState),
+      this.currentStateValue(),
+    );
     const humidity = currentHumidity(this.status);
     if (humidity !== undefined) {
-      this.publish(this.service.getCharacteristic(Characteristic.CurrentRelativeHumidity), humidity);
+      this.publish(
+        this.service.getCharacteristic(Characteristic.CurrentRelativeHumidity),
+        humidity,
+      );
     }
     const target = targetHumidity(this.settings);
     if (this.capabilities.hasTarget && target !== undefined) {
-      this.publish(this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold), target);
+      this.publish(
+        this.service.getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold),
+        target,
+      );
     }
     if (this.filterService) {
-      this.publish(this.filterService.getCharacteristic(Characteristic.FilterChangeIndication), this.filterChangeValue());
+      this.publish(
+        this.filterService.getCharacteristic(Characteristic.FilterChangeIndication),
+        this.filterChangeValue(),
+      );
     }
   }
 
-  private homeKitView(): { activity: Activity; humidity?: number; target?: number; filter?: number } {
+  private homeKitView(): {
+    activity: Activity;
+    humidity?: number;
+    target?: number;
+    filter?: number;
+  } {
     return {
       activity: activity(this.settings, this.status),
       humidity: currentHumidity(this.status),
@@ -349,7 +411,8 @@ export class AprilAireDehumidifierAccessory {
     }
     if (before.filter !== after.filter && after.filter !== undefined) {
       const { FilterChangeIndication } = this.platform.Characteristic;
-      const filter = after.filter === FilterChangeIndication.CHANGE_FILTER ? 'needs to be changed' : 'is ok';
+      const filter =
+        after.filter === FilterChangeIndication.CHANGE_FILTER ? 'needs to be changed' : 'is ok';
       this.log.debug(`${name}: the dehumidifier reported the filter ${filter}`);
     }
   }
@@ -362,23 +425,27 @@ export class AprilAireDehumidifierAccessory {
   private currentStateValue(): number {
     const { CurrentHumidifierDehumidifierState: State } = this.platform.Characteristic;
     switch (activity(this.settings, this.status)) {
-    case 'dehumidifying':
-      return State.DEHUMIDIFYING;
-    case 'idle':
-      return State.IDLE;
-    default:
-      return State.INACTIVE;
+      case 'dehumidifying':
+        return State.DEHUMIDIFYING;
+      case 'idle':
+        return State.IDLE;
+      default:
+        return State.INACTIVE;
     }
   }
 
   private filterChangeValue(): number {
     const { FilterChangeIndication } = this.platform.Characteristic;
-    return this.status.filterService?.needsService ? FilterChangeIndication.CHANGE_FILTER : FilterChangeIndication.FILTER_OK;
+    return this.status.filterService?.needsService
+      ? FilterChangeIndication.CHANGE_FILTER
+      : FilterChangeIndication.FILTER_OK;
   }
 
   /** While live updates are connected, silence means nothing changed, so the last value is still current. */
   private unreachable(): boolean {
-    const stale = !this.platform.isLive(this.device.locationId) && Date.now() - this.lastUpdated > this.platform.staleAfterMs;
+    const stale =
+      !this.platform.isLive(this.device.locationId) &&
+      Date.now() - this.lastUpdated > this.platform.staleAfterMs;
     return stale || this.offlineSince !== undefined;
   }
 
@@ -434,14 +501,22 @@ export class AprilAireDehumidifierAccessory {
       throw new HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
     }
     const setpoint = Math.round(Number(value));
-    if (!Number.isFinite(setpoint) || setpoint < HUMIDITY_SETPOINT_MIN || setpoint > HUMIDITY_SETPOINT_MAX) {
+    if (
+      !Number.isFinite(setpoint) ||
+      setpoint < HUMIDITY_SETPOINT_MIN ||
+      setpoint > HUMIDITY_SETPOINT_MAX
+    ) {
       throw new HapStatusError(HAPStatus.INVALID_VALUE_IN_REQUEST);
     }
     if (setpoint === this.settings.humiditySetpoint) {
       return;
     }
-    this.log.info(`${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`);
-    await this.write('humiditySetpoint', setpoint, () => this.client.setHumiditySetpoint(this.device.deviceId, setpoint));
+    this.log.info(
+      `${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`,
+    );
+    await this.write('humiditySetpoint', setpoint, () =>
+      this.client.setHumiditySetpoint(this.device.deviceId, setpoint),
+    );
   }
 
   private async write<K extends PendingField>(
@@ -453,7 +528,11 @@ export class AprilAireDehumidifierAccessory {
     const previousPending = this.pending[field];
     this.pending = {
       ...this.pending,
-      [field]: { value, baseAsOf: this.reported.asOf, deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS },
+      [field]: {
+        value,
+        baseAsOf: this.reported.asOf,
+        deadline: Date.now() + PENDING_WRITE_TIMEOUT_MS,
+      },
     };
     this.settings = { ...this.settings, [field]: value };
     this.pushCharacteristics();
@@ -469,7 +548,9 @@ export class AprilAireDehumidifierAccessory {
       } else if (err instanceof AprilAireRateLimitError) {
         this.platform.handleRateLimit(err);
       } else {
-        this.log.error(`${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`);
+        this.log.error(
+          `${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`,
+        );
       }
       const { HapStatusError, HAPStatus } = this.platform.api.hap;
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
@@ -484,7 +565,9 @@ export class AprilAireDehumidifierAccessory {
     if (!this.hasPendingWrites()) {
       return;
     }
-    const delays = this.platform.isLive(this.device.locationId) ? LIVE_CONFIRM_DELAYS_MS : CONFIRM_DELAYS_MS;
+    const delays = this.platform.isLive(this.device.locationId)
+      ? LIVE_CONFIRM_DELAYS_MS
+      : CONFIRM_DELAYS_MS;
     this.confirmTimers = delays.map((delay) => setTimeout(() => void this.poll(), delay));
   }
 

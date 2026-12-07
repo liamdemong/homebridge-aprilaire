@@ -31,7 +31,10 @@ export function hierarchyPayload() {
   };
 }
 
-export function settingsPayload(overrides: Record<string, unknown> = {}, asOf = '2026-03-24T00:00:01.000Z') {
+export function settingsPayload(
+  overrides: Record<string, unknown> = {},
+  asOf = '2026-03-24T00:00:01.000Z',
+) {
   return {
     _type: 'DeviceSettings',
     deviceId: 'dehum-001',
@@ -70,12 +73,8 @@ export function statusPayload(overrides: Record<string, unknown> = {}) {
     deviceId: 'dehum-001',
     asOf: '2026-03-24T00:00:03.000Z',
     equipmentStatus: 'inactive',
-    humSensors: [
-      { uid: 1, reading: 49, isControlling: true, status: 'reporting' },
-    ],
-    tempSensors: [
-      { uid: 1, reading: 21.46, isControlling: true, status: 'reporting' },
-    ],
+    humSensors: [{ uid: 1, reading: 49, isControlling: true, status: 'reporting' }],
+    tempSensors: [{ uid: 1, reading: 21.46, isControlling: true, status: 'reporting' }],
     filterService: { needsService: false, remaining: 100 },
     isCompOn: false,
     isDehumFanOn: false,
@@ -88,8 +87,19 @@ export function statusPayload(overrides: Record<string, unknown> = {}) {
 /** The burst the socket sends right after subscribing; status messages leave out fields that have not changed. */
 export function initialSocketBatch() {
   return [
-    { _type: 'DeviceStatus', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:00.000Z', model: 'E100W', firmwareRev: '1.2.3' },
-    { _type: 'DeviceSettings', deviceId: 'dehum-001', asOf: '2026-03-24T00:00:01.000Z', dehumidifier: { mode: 'on', humiditySetpoint: 52 } },
+    {
+      _type: 'DeviceStatus',
+      deviceId: 'dehum-001',
+      asOf: '2026-03-24T00:00:00.000Z',
+      model: 'E100W',
+      firmwareRev: '1.2.3',
+    },
+    {
+      _type: 'DeviceSettings',
+      deviceId: 'dehum-001',
+      asOf: '2026-03-24T00:00:01.000Z',
+      dehumidifier: { mode: 'on', humiditySetpoint: 52 },
+    },
     {
       _type: 'DeviceSetup',
       deviceId: 'dehum-001',

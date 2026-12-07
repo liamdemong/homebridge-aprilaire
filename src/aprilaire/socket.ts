@@ -13,7 +13,10 @@ const RECONNECT_MAX_MS = 5 * 60_000;
 export interface WebSocketLike {
   addEventListener(type: 'open' | 'error', listener: () => void): void;
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
-  addEventListener(type: 'close', listener: (event: { code: number; reason: string }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code: number; reason: string }) => void,
+  ): void;
   send(data: string): void;
   close(): void;
 }
@@ -108,7 +111,10 @@ export class LocationSocket {
         return;
       }
       this.subscribe(ws);
-      this.subscribeTimer = setTimeout(() => this.drop(ws, 'the subscription was not acknowledged'), SUBSCRIBE_TIMEOUT_MS);
+      this.subscribeTimer = setTimeout(
+        () => this.drop(ws, 'the subscription was not acknowledged'),
+        SUBSCRIBE_TIMEOUT_MS,
+      );
     });
     ws.addEventListener('message', (event) => {
       if (this.ws === ws) {
@@ -118,7 +124,9 @@ export class LocationSocket {
     ws.addEventListener('close', (event) => {
       if (this.ws === ws) {
         this.ws = undefined;
-        this.disconnected(`connection closed (${event.code}${event.reason ? `: ${event.reason}` : ''})`);
+        this.disconnected(
+          `connection closed (${event.code}${event.reason ? `: ${event.reason}` : ''})`,
+        );
       }
     });
     ws.addEventListener('error', () => undefined);
@@ -145,41 +153,48 @@ export class LocationSocket {
   }
 
   private subscribe(ws: WebSocketLike): void {
-    ws.send(JSON.stringify({ action: 'subscribe', message: { token: this.token, locationId: this.locationId } }));
+    ws.send(
+      JSON.stringify({
+        action: 'subscribe',
+        message: { token: this.token, locationId: this.locationId },
+      }),
+    );
   }
 
   private async handleFrame(ws: WebSocketLike, text: string): Promise<void> {
     const frame = parseSocketFrame(text);
     switch (frame.kind) {
-    case 'pong':
-      clearTimeout(this.pongTimer);
-      return;
-    case 'subscribed':
-      this.markLive(ws);
-      return;
-    case 'updates':
-      this.markLive(ws);
-      if (frame.updates.length > 0) {
-        this.listener.onUpdates(frame.updates);
-      }
-      return;
-    case 'forbidden': {
-      if (this.resubscribedAfterForbidden) {
-        this.drop(ws, 'the subscription was refused');
+      case 'pong':
+        clearTimeout(this.pongTimer);
+        return;
+      case 'subscribed':
+        this.markLive(ws);
+        return;
+      case 'updates':
+        this.markLive(ws);
+        if (frame.updates.length > 0) {
+          this.listener.onUpdates(frame.updates);
+        }
+        return;
+      case 'forbidden': {
+        if (this.resubscribedAfterForbidden) {
+          this.drop(ws, 'the subscription was refused');
+          return;
+        }
+        this.resubscribedAfterForbidden = true;
+        this.auth.invalidate();
+        const token = await this.currentToken();
+        if (token !== undefined && this.ws === ws) {
+          this.token = token;
+          this.subscribe(ws);
+        }
         return;
       }
-      this.resubscribedAfterForbidden = true;
-      this.auth.invalidate();
-      const token = await this.currentToken();
-      if (token !== undefined && this.ws === ws) {
-        this.token = token;
-        this.subscribe(ws);
-      }
-      return;
-    }
-    case 'invalid':
-      this.log.debug(`${this.locationName}: ignoring an unrecognized live update: ${text.slice(0, 200)}`);
-      return;
+      case 'invalid':
+        this.log.debug(
+          `${this.locationName}: ignoring an unrecognized live update: ${text.slice(0, 200)}`,
+        );
+        return;
     }
   }
 
@@ -211,7 +226,10 @@ export class LocationSocket {
     }
     ws.send(JSON.stringify({ action: 'ping', message: '' }));
     clearTimeout(this.pongTimer);
-    this.pongTimer = setTimeout(() => this.drop(ws, 'the server stopped answering pings'), PONG_TIMEOUT_MS);
+    this.pongTimer = setTimeout(
+      () => this.drop(ws, 'the server stopped answering pings'),
+      PONG_TIMEOUT_MS,
+    );
   }
 
   private drop(ws: WebSocketLike, reason: string): void {
@@ -234,9 +252,13 @@ export class LocationSocket {
     if (wasLive) {
       this.log.debug(`${this.locationName}: live updates disconnected (${reason}), reconnecting`);
     } else if (++this.failures === 1) {
-      this.log.warn(`${this.locationName}: could not connect to live updates from AprilAire (${reason}). Polling instead until it reconnects.`);
+      this.log.warn(
+        `${this.locationName}: could not connect to live updates from AprilAire (${reason}). Polling instead until it reconnects.`,
+      );
     } else {
-      this.log.debug(`${this.locationName}: live updates reconnect attempt ${this.failures} failed (${reason})`);
+      this.log.debug(
+        `${this.locationName}: live updates reconnect attempt ${this.failures} failed (${reason})`,
+      );
     }
 
     const delayMs = this.reconnectDelayMs + Math.random() * 1_000;

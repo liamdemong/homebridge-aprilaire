@@ -60,7 +60,9 @@ export interface DehumidifierSettingsPatch {
 }
 
 /** Push messages only carry the fields that changed; absent fields keep their previous value. */
-export type DehumidifierSettingsUpdate = Partial<Pick<DehumidifierSettings, 'mode' | 'humiditySetpoint'>>;
+export type DehumidifierSettingsUpdate = Partial<
+  Pick<DehumidifierSettings, 'mode' | 'humiditySetpoint'>
+>;
 export type DehumidifierStatusUpdate = Partial<Omit<DehumidifierStatus, 'asOf'>>;
 
 export type DeviceUpdate =

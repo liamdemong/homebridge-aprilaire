@@ -47,16 +47,23 @@ async function setUp() {
   const connections: FakeWebSocket[] = [];
   const updates: SocketUpdate[] = [];
   const authFailures: AprilAireAuthError[] = [];
-  const socket = new LocationSocket('location-001', 'Synthetic Home', auth, log, {
-    onUpdates: (batch) => updates.push(...batch),
-    onAuthFailure: (err) => authFailures.push(err),
-  }, {
-    connect: () => {
-      const ws = new FakeWebSocket();
-      connections.push(ws);
-      return ws;
+  const socket = new LocationSocket(
+    'location-001',
+    'Synthetic Home',
+    auth,
+    log,
+    {
+      onUpdates: (batch) => updates.push(...batch),
+      onAuthFailure: (err) => authFailures.push(err),
     },
-  });
+    {
+      connect: () => {
+        const ws = new FakeWebSocket();
+        connections.push(ws);
+        return ws;
+      },
+    },
+  );
   sockets.push(socket);
   socket.start();
   await flush();
@@ -75,7 +82,9 @@ describe('LocationSocket', () => {
     const { connections, socket } = await setUp();
     connections[0].open();
 
-    assert.deepEqual(connections[0].sent, [{ action: 'subscribe', message: { token: 'token-1', locationId: 'location-001' } }]);
+    assert.deepEqual(connections[0].sent, [
+      { action: 'subscribe', message: { token: 'token-1', locationId: 'location-001' } },
+    ]);
     assert.equal(socket.live, false);
 
     connections[0].receive({ message: 'Subscribed' });
@@ -88,7 +97,10 @@ describe('LocationSocket', () => {
     connections[0].receive(initialSocketBatch());
 
     assert.equal(socket.live, true);
-    assert.deepEqual(updates.map((u) => u.type), ['settings', 'status']);
+    assert.deepEqual(
+      updates.map((u) => u.type),
+      ['settings', 'status'],
+    );
   });
 
   it('signs in again and resubscribes once when the subscription is refused', async () => {
@@ -98,7 +110,10 @@ describe('LocationSocket', () => {
     connections[0].receive({ message: 'Forbidden' });
     await flush();
     assert.equal(auth.invalidated, 1);
-    assert.deepEqual(connections[0].sent.at(-1), { action: 'subscribe', message: { token: 'token-2', locationId: 'location-001' } });
+    assert.deepEqual(connections[0].sent.at(-1), {
+      action: 'subscribe',
+      message: { token: 'token-2', locationId: 'location-001' },
+    });
     assert.equal(connections.length, 1);
 
     connections[0].receive({ message: 'Forbidden' });

@@ -30,6 +30,8 @@
   "scripts": {
     "build": "rimraf ./dist && tsc",
     "lint": "eslint . --max-warnings=0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "rimraf ./dist-test && tsc -p tsconfig.test.json && node --test \"dist-test/test/unit/**/*.test.js\"",
     "prepublishOnly": "npm run lint && npm run test && npm run build",
     "watch": "npm run build && npm link && nodemon"
@@ -42,8 +44,10 @@
     "@homebridge/hap-nodejs": "^2.3.1",
     "@types/node": "^26.2.0",
     "eslint": "^10.9.0",
+    "eslint-config-prettier": "^10.1.9",
     "homebridge": "^2.4.0",
     "nodemon": "^3.1.14",
+    "prettier": "^3.10.2",
     "rimraf": "^6.1.3",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3",

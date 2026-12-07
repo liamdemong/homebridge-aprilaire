@@ -5,8 +5,5 @@
     "outDir": "dist-test",
     "declaration": false
   },
-  "include": [
-    "src",
-    "test/unit"
-  ]
+  "include": ["src", "test/unit"]
 }

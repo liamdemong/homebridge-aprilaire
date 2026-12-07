@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { AprilAireClient, rateLimitRetryMs, type TokenProvider } from '../../src/aprilaire/client.js';
+import {
+  AprilAireClient,
+  rateLimitRetryMs,
+  type TokenProvider,
+} from '../../src/aprilaire/client.js';
 import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import { settingsPayload, statusPayload } from './fixtures.js';
 
@@ -77,10 +81,21 @@ describe('AprilAireClient', () => {
     await client.setMode('dehum-001', 'off');
     await client.setHumiditySetpoint('dehum-001', 45);
 
-    assert.deepEqual(requests.map((r) => [r.method, r.url, r.body]), [
-      ['PATCH', 'https://device.aprilaire.io/dehum-001/settings', { dehumidifier: { mode: 'off' } }],
-      ['PATCH', 'https://device.aprilaire.io/dehum-001/settings', { dehumidifier: { humiditySetpoint: 45 } }],
-    ]);
+    assert.deepEqual(
+      requests.map((r) => [r.method, r.url, r.body]),
+      [
+        [
+          'PATCH',
+          'https://device.aprilaire.io/dehum-001/settings',
+          { dehumidifier: { mode: 'off' } },
+        ],
+        [
+          'PATCH',
+          'https://device.aprilaire.io/dehum-001/settings',
+          { dehumidifier: { humiditySetpoint: 45 } },
+        ],
+      ],
+    );
     assert.equal(requests[0].headers['Content-Type'], 'application/json');
   });
 
@@ -93,20 +108,33 @@ describe('AprilAireClient', () => {
   });
 
   it('refreshes the token once after a 401 and retries', async () => {
-    const { auth, client, requests } = setUp([jsonResponse(401), jsonResponse(200, settingsPayload())]);
+    const { auth, client, requests } = setUp([
+      jsonResponse(401),
+      jsonResponse(200, settingsPayload()),
+    ]);
     await client.getDehumidifierSettings('dehum-001');
 
     assert.equal(auth.invalidations, 1);
-    assert.deepEqual(requests.map((r) => r.headers.Authorization), ['Bearer token-1', 'Bearer token-2']);
+    assert.deepEqual(
+      requests.map((r) => r.headers.Authorization),
+      ['Bearer token-1', 'Bearer token-2'],
+    );
   });
 
   it('fails when the API still rejects a fresh token', async () => {
     const { client } = setUp([jsonResponse(401), jsonResponse(401)]);
-    await assert.rejects(client.getHierarchy(), (err) => err instanceof AprilAireRequestError && err.status === 401);
+    await assert.rejects(
+      client.getHierarchy(),
+      (err) => err instanceof AprilAireRequestError && err.status === 401,
+    );
   });
 
   it('retries network errors and server errors', async () => {
-    const { client, requests } = setUp([new TypeError('fetch failed'), jsonResponse(503), jsonResponse(200, { locations: [] })]);
+    const { client, requests } = setUp([
+      new TypeError('fetch failed'),
+      jsonResponse(503),
+      jsonResponse(200, { locations: [] }),
+    ]);
     const hierarchy = await client.getHierarchy();
 
     assert.deepEqual(hierarchy.devices, []);
@@ -114,16 +142,23 @@ describe('AprilAireClient', () => {
   });
 
   it('gives up after the last attempt', async () => {
-    const { client } = setUp([new TypeError('fetch failed'), new TypeError('fetch failed'), new TypeError('fetch failed')]);
+    const { client } = setUp([
+      new TypeError('fetch failed'),
+      new TypeError('fetch failed'),
+      new TypeError('fetch failed'),
+    ]);
     await assert.rejects(client.getHierarchy(), AprilAireRequestError);
   });
 
   it('fails a rate limit immediately and does not send another request during the cooldown', async () => {
-    const { client, requests } = setUp([jsonResponse(429, { message: 'slow down' }, { 'retry-after': '90' })]);
+    const { client, requests } = setUp([
+      jsonResponse(429, { message: 'slow down' }, { 'retry-after': '90' }),
+    ]);
 
     await assert.rejects(
       client.getHierarchy(),
-      (err) => err instanceof AprilAireRateLimitError && err.retryAfterMs === 90_000 && err.status === 429,
+      (err) =>
+        err instanceof AprilAireRateLimitError && err.retryAfterMs === 90_000 && err.status === 429,
     );
     await assert.rejects(client.getDehumidifierSettings('dehum-001'), AprilAireRateLimitError);
     assert.equal(requests.length, 1);
@@ -131,13 +166,19 @@ describe('AprilAireClient', () => {
 
   it('uses a 60 second cooldown when Retry-After is missing and caps it at 5 minutes', () => {
     assert.equal(rateLimitRetryMs(jsonResponse(429)), 60_000);
-    assert.equal(rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '9999' })), 5 * 60_000);
+    assert.equal(
+      rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '9999' })),
+      5 * 60_000,
+    );
     assert.equal(rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '0' })), 1_000);
   });
 
   it('does not retry client errors', async () => {
     const { client, requests } = setUp([jsonResponse(404, { message: 'not found' })]);
-    await assert.rejects(client.getDeviceInfo('missing'), (err) => err instanceof AprilAireRequestError && err.status === 404);
+    await assert.rejects(
+      client.getDeviceInfo('missing'),
+      (err) => err instanceof AprilAireRequestError && err.status === 404,
+    );
     assert.equal(requests.length, 1);
   });
 

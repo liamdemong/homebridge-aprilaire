@@ -14,7 +14,11 @@ export class AprilAireAuthError extends Error {
 export class AprilAireRequestError extends Error {
   override name = 'AprilAireRequestError';
 
-  constructor(message: string, readonly status?: number, options?: ErrorOptions) {
+  constructor(
+    message: string,
+    readonly status?: number,
+    options?: ErrorOptions,
+  ) {
     super(message, options);
   }
 }
@@ -26,7 +30,11 @@ export class AprilAireRequestError extends Error {
 export class AprilAireRateLimitError extends AprilAireRequestError {
   override name = 'AprilAireRateLimitError';
 
-  constructor(message: string, readonly retryAfterMs: number, options?: ErrorOptions) {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+    options?: ErrorOptions,
+  ) {
     super(message, 429, options);
   }
 }

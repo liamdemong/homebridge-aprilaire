@@ -1,11 +1,23 @@
-import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
+import type {
+  API,
+  Characteristic,
+  DynamicPlatformPlugin,
+  Logging,
+  PlatformAccessory,
+  PlatformConfig,
+  Service,
+} from 'homebridge';
 
 import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
 import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
 import type { DeviceInfo, DeviceRef, SocketUpdate } from './aprilaire/types.js';
-import { AprilAireDehumidifierAccessory, type DehumidifierContext, type DehumidifierSnapshot } from './platformAccessory.js';
+import {
+  AprilAireDehumidifierAccessory,
+  type DehumidifierContext,
+  type DehumidifierSnapshot,
+} from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
 /** How often devices are polled while their location's live updates are disconnected. */
@@ -24,7 +36,12 @@ export interface AprilAireConfig extends PlatformConfig {
 
 export type PlatformClient = Pick<
   AprilAireClient,
-  'getHierarchy' | 'getDeviceInfo' | 'getDehumidifierSettings' | 'getDehumidifierStatus' | 'setMode' | 'setHumiditySetpoint'
+  | 'getHierarchy'
+  | 'getDeviceInfo'
+  | 'getDehumidifierSettings'
+  | 'getDehumidifierStatus'
+  | 'setMode'
+  | 'setHumiditySetpoint'
 >;
 
 export interface LiveUpdates {
@@ -33,7 +50,11 @@ export interface LiveUpdates {
   stop(): void;
 }
 
-export type OpenLiveUpdates = (locationId: string, locationName: string, listener: LocationSocketListener) => LiveUpdates;
+export type OpenLiveUpdates = (
+  locationId: string,
+  locationName: string,
+  listener: LocationSocketListener,
+) => LiveUpdates;
 
 /**
  * Signs in to the AprilAire Healthy Air cloud, registers every dehumidifier on the account,
@@ -75,9 +96,12 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     } else if (config.username && config.password) {
       const auth = new CognitoAuth(config.username, config.password, log);
       this.client = new AprilAireClient(auth);
-      this.openLiveUpdates = (locationId, locationName, listener) => new LocationSocket(locationId, locationName, auth, log, listener);
+      this.openLiveUpdates = (locationId, locationName, listener) =>
+        new LocationSocket(locationId, locationName, auth, log, listener);
     } else {
-      this.log.error('Set your AprilAire Healthy Air email and password in the plugin settings, then restart Homebridge.');
+      this.log.error(
+        'Set your AprilAire Healthy Air email and password in the plugin settings, then restart Homebridge.',
+      );
       return;
     }
 
@@ -97,7 +121,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     if (this.stopped) {
       return;
     }
-    this.log.error(`${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`);
+    this.log.error(
+      `${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`,
+    );
     this.stop();
   }
 
@@ -108,7 +134,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
       return;
     }
     this.rateLimitedUntil = until;
-    this.log.warn(`AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`);
+    this.log.warn(
+      `AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`,
+    );
   }
 
   /** Whether live updates for the location are connected, so its devices' state is current without polling. */
@@ -146,7 +174,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
               if (err instanceof AprilAireRateLimitError) {
                 throw err;
               }
-              this.log.debug(`Could not read model information for ${device.deviceId}: ${errorMessage(err)}`);
+              this.log.debug(
+                `Could not read model information for ${device.deviceId}: ${errorMessage(err)}`,
+              );
               return undefined;
             }),
           ]);
@@ -172,7 +202,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
       if (this.handlers.size === 0) {
         this.log.warn('No AprilAire dehumidifiers were found on this account.');
       }
-      this.syncLiveUpdates(new Map(hierarchy.devices.map((device) => [device.locationId, device.locationName])));
+      this.syncLiveUpdates(
+        new Map(hierarchy.devices.map((device) => [device.locationId, device.locationName])),
+      );
       this.startPolling();
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
@@ -181,7 +213,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
         this.handleRateLimit(err);
         this.scheduleDiscovery(err.retryAfterMs);
       } else {
-        this.log.warn(`Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${RETRY_DISCOVERY_MS / 1000} seconds.`);
+        this.log.warn(
+          `Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${RETRY_DISCOVERY_MS / 1000} seconds.`,
+        );
         this.scheduleDiscovery(RETRY_DISCOVERY_MS);
       }
     } finally {
@@ -202,7 +236,12 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private setUpDehumidifier(uuid: string, device: DeviceRef, info: DeviceInfo | undefined, snapshot: DehumidifierSnapshot): void {
+  private setUpDehumidifier(
+    uuid: string,
+    device: DeviceRef,
+    info: DeviceInfo | undefined,
+    snapshot: DehumidifierSnapshot,
+  ): void {
     const existingHandler = this.handlers.get(uuid);
     if (existingHandler) {
       existingHandler.applySnapshot(snapshot);
@@ -221,8 +260,14 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     const cached = this.accessories.get(uuid);
     if (cached) {
       this.log.info('Restoring AprilAire dehumidifier from cache:', cached.displayName);
-      cached.context.device = { ...context, displayName: cached.context.device?.displayName ?? context.displayName };
-      this.handlers.set(uuid, new AprilAireDehumidifierAccessory(this, cached, this.client!, snapshot));
+      cached.context.device = {
+        ...context,
+        displayName: cached.context.device?.displayName ?? context.displayName,
+      };
+      this.handlers.set(
+        uuid,
+        new AprilAireDehumidifierAccessory(this, cached, this.client!, snapshot),
+      );
       this.api.updatePlatformAccessories([cached]);
       return;
     }
@@ -230,7 +275,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
     this.log.info('Adding AprilAire dehumidifier:', context.displayName);
     const accessory = new this.api.platformAccessory(context.displayName, uuid);
     accessory.context.device = context;
-    this.handlers.set(uuid, new AprilAireDehumidifierAccessory(this, accessory, this.client!, snapshot));
+    this.handlers.set(
+      uuid,
+      new AprilAireDehumidifierAccessory(this, accessory, this.client!, snapshot),
+    );
     this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     this.accessories.set(uuid, accessory);
   }
@@ -240,7 +288,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
       if (keep.has(uuid)) {
         continue;
       }
-      this.log.info('Removing AprilAire accessory that is no longer on the account:', accessory.displayName);
+      this.log.info(
+        'Removing AprilAire accessory that is no longer on the account:',
+        accessory.displayName,
+      );
       this.handlers.get(uuid)?.dispose();
       this.handlers.delete(uuid);
       this.accessories.delete(uuid);
@@ -274,10 +325,14 @@ export class AprilAirePlatform implements DynamicPlatformPlugin {
       if (this.sockets.has(locationId)) {
         continue;
       }
-      const socket = this.openLiveUpdates(locationId, locationNames.get(locationId) || 'AprilAire', {
-        onUpdates: (updates) => this.handleUpdates(updates),
-        onAuthFailure: (err) => this.handleAuthFailure(err),
-      });
+      const socket = this.openLiveUpdates(
+        locationId,
+        locationNames.get(locationId) || 'AprilAire',
+        {
+          onUpdates: (updates) => this.handleUpdates(updates),
+          onAuthFailure: (err) => this.handleAuthFailure(err),
+        },
+      );
       this.sockets.set(locationId, socket);
       socket.start();
     }

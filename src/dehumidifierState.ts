@@ -16,7 +16,11 @@ export interface Capabilities {
   hasFilter: boolean;
 }
 
-export function capabilities(access: string, settings: DehumidifierSettings, status: DehumidifierStatus): Capabilities {
+export function capabilities(
+  access: string,
+  settings: DehumidifierSettings,
+  status: DehumidifierStatus,
+): Capabilities {
   const canManage = access === 'manage';
   const hasTarget = settings.humiditySetpoint !== undefined;
   return {
@@ -43,9 +47,10 @@ export function activity(settings: DehumidifierSettings, status: DehumidifierSta
 }
 
 export function currentHumidity(status: DehumidifierStatus): number | undefined {
-  const sensor = status.humSensors.find((s) => s.isControlling)
-    ?? status.humSensors.find((s) => s.status === 'reporting')
-    ?? status.humSensors[0];
+  const sensor =
+    status.humSensors.find((s) => s.isControlling) ??
+    status.humSensors.find((s) => s.status === 'reporting') ??
+    status.humSensors[0];
   if (sensor === undefined) {
     return undefined;
   }
@@ -57,7 +62,9 @@ export function clampSetpoint(value: number): number {
 }
 
 export function targetHumidity(settings: DehumidifierSettings): number | undefined {
-  return settings.humiditySetpoint === undefined ? undefined : clampSetpoint(settings.humiditySetpoint);
+  return settings.humiditySetpoint === undefined
+    ? undefined
+    : clampSetpoint(settings.humiditySetpoint);
 }
 
 export const PENDING_WRITE_TIMEOUT_MS = 30_000;
@@ -90,14 +97,22 @@ export function isNewer(asOf: string, than: string): boolean {
 }
 
 /** Returns `undefined` when the update is older than `current`, e.g. a push that arrived after a newer poll. */
-export function mergeSettings(current: DehumidifierSettings, asOf: string, update: DehumidifierSettingsUpdate): DehumidifierSettings | undefined {
+export function mergeSettings(
+  current: DehumidifierSettings,
+  asOf: string,
+  update: DehumidifierSettingsUpdate,
+): DehumidifierSettings | undefined {
   if (isNewer(current.asOf, asOf)) {
     return undefined;
   }
   return { ...current, ...update, asOf: asOf || current.asOf };
 }
 
-export function mergeStatus(current: DehumidifierStatus, asOf: string, update: DehumidifierStatusUpdate): DehumidifierStatus | undefined {
+export function mergeStatus(
+  current: DehumidifierStatus,
+  asOf: string,
+  update: DehumidifierStatusUpdate,
+): DehumidifierStatus | undefined {
   if (isNewer(current.asOf, asOf)) {
     return undefined;
   }
@@ -124,7 +139,10 @@ export function reconcileSettings(
     if (write === undefined || incoming[field] === write.value) {
       return;
     }
-    if ((observed.includes(field) && isNewer(incoming.asOf, write.baseAsOf)) || now >= write.deadline) {
+    if (
+      (observed.includes(field) && isNewer(incoming.asOf, write.baseAsOf)) ||
+      now >= write.deadline
+    ) {
       unapplied.push(field);
       return;
     }

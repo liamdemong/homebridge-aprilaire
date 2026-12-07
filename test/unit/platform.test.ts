@@ -3,7 +3,14 @@ import { afterEach, describe, it, mock } from 'node:test';
 
 import { AprilAireAuthError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import { AprilAirePlatform, type AprilAireConfig } from '../../src/platform.js';
-import { createApi, createLog, createPlatformAccessory, FakeClient, FakeLiveUpdates, hap } from './fakeHomebridge.js';
+import {
+  createApi,
+  createLog,
+  createPlatformAccessory,
+  FakeClient,
+  FakeLiveUpdates,
+  hap,
+} from './fakeHomebridge.js';
 
 const { Characteristic, Service, Perms } = hap;
 
@@ -16,17 +23,28 @@ afterEach(() => {
   mock.timers.reset();
 });
 
-const config: AprilAireConfig = { platform: 'AprilAire', name: 'AprilAire', username: 'you@example.com', password: 'secret' };
+const config: AprilAireConfig = {
+  platform: 'AprilAire',
+  name: 'AprilAire',
+  username: 'you@example.com',
+  password: 'secret',
+};
 
 function setUp(client = new FakeClient(), platformConfig: AprilAireConfig = config) {
   const { log, entries } = createLog();
   const { api, registered, unregistered } = createApi();
   const sockets: FakeLiveUpdates[] = [];
-  const platform = new AprilAirePlatform(log, platformConfig, api, client, (locationId, locationName, listener) => {
-    const socket = new FakeLiveUpdates(locationId, locationName, listener);
-    sockets.push(socket);
-    return socket;
-  });
+  const platform = new AprilAirePlatform(
+    log,
+    platformConfig,
+    api,
+    client,
+    (locationId, locationName, listener) => {
+      const socket = new FakeLiveUpdates(locationId, locationName, listener);
+      sockets.push(socket);
+      return socket;
+    },
+  );
   platforms.push(platform);
   return { client, entries, platform, registered, unregistered, sockets };
 }
@@ -41,12 +59,21 @@ describe('AprilAirePlatform', () => {
     const { platform, registered } = setUp();
     await platform.discoverDevices();
 
-    assert.deepEqual(registered.map((a) => a.displayName), ['Basement Dehumidifier', 'Crawlspace Dehumidifier']);
-    assert.deepEqual(registered.map((a) => a.context.device.deviceId), ['dehum-001', 'dehum-002']);
+    assert.deepEqual(
+      registered.map((a) => a.displayName),
+      ['Basement Dehumidifier', 'Crawlspace Dehumidifier'],
+    );
+    assert.deepEqual(
+      registered.map((a) => a.context.device.deviceId),
+      ['dehum-001', 'dehum-002'],
+    );
     assert.equal(platform.accessories.size, 2);
 
     const shared = registered[1].getService(Service.HumidifierDehumidifier)!;
-    assert.deepEqual(shared.getCharacteristic(Characteristic.Active).props.perms, [Perms.PAIRED_READ, Perms.NOTIFY]);
+    assert.deepEqual(shared.getCharacteristic(Characteristic.Active).props.perms, [
+      Perms.PAIRED_READ,
+      Perms.NOTIFY,
+    ]);
   });
 
   it('restores cached accessories and removes ones no longer on the account', async () => {
@@ -60,8 +87,14 @@ describe('AprilAirePlatform', () => {
 
     await platform.discoverDevices();
 
-    assert.deepEqual(registered.map((a) => a.context.device.deviceId), ['dehum-002']);
-    assert.deepEqual(unregistered.map((a) => a.context.device.deviceId), ['dehum-gone']);
+    assert.deepEqual(
+      registered.map((a) => a.context.device.deviceId),
+      ['dehum-002'],
+    );
+    assert.deepEqual(
+      unregistered.map((a) => a.context.device.deviceId),
+      ['dehum-gone'],
+    );
     assert.equal(cached.context.device.displayName, 'Old Name');
     assert.equal(cached.context.device.model, 'E100W');
   });
@@ -95,7 +128,9 @@ describe('AprilAirePlatform', () => {
 
   it('stops after a sign-in failure instead of retrying', async () => {
     const client = new FakeClient();
-    client.hierarchyError = new AprilAireAuthError('AprilAire sign-in failed (NotAuthorizedException)');
+    client.hierarchyError = new AprilAireAuthError(
+      'AprilAire sign-in failed (NotAuthorizedException)',
+    );
     const { platform, entries } = setUp(client);
 
     await platform.discoverDevices();
@@ -111,10 +146,13 @@ describe('AprilAirePlatform', () => {
     const { platform, sockets } = setUp();
     await platform.discoverDevices();
 
-    assert.deepEqual(sockets.map((s) => [s.locationId, s.locationName, s.started]), [
-      ['location-001', 'Synthetic Home', true],
-      ['location-002', 'Cabin', true],
-    ]);
+    assert.deepEqual(
+      sockets.map((s) => [s.locationId, s.locationName, s.started]),
+      [
+        ['location-001', 'Synthetic Home', true],
+        ['location-002', 'Cabin', true],
+      ],
+    );
 
     await platform.discoverDevices();
     assert.equal(sockets.length, 2);
@@ -129,7 +167,12 @@ describe('AprilAirePlatform', () => {
 
     const asOf = '2026-03-24T00:00:09.000Z';
     sockets[0].listener.onUpdates([
-      { type: 'status', deviceId: 'dehum-001', asOf, status: { humSensors: [{ uid: 1, reading: 63, isControlling: true, status: 'reporting' }] } },
+      {
+        type: 'status',
+        deviceId: 'dehum-001',
+        asOf,
+        status: { humSensors: [{ uid: 1, reading: 63, isControlling: true, status: 'reporting' }] },
+      },
       { type: 'status', deviceId: 'stat-001', asOf, status: { isCompOn: true } },
     ]);
 
@@ -166,7 +209,13 @@ describe('AprilAirePlatform', () => {
     client.hierarchy = {
       devices: [
         ...client.hierarchy.devices,
-        { deviceId: 'dehum-003', access: 'manage', locationId: 'location-001', locationName: 'Synthetic Home', roomName: 'Attic' },
+        {
+          deviceId: 'dehum-003',
+          access: 'manage',
+          locationId: 'location-001',
+          locationName: 'Synthetic Home',
+          roomName: 'Attic',
+        },
       ],
     };
     client.settings.set('dehum-003', client.settings.get('dehum-001'));
@@ -175,14 +224,19 @@ describe('AprilAirePlatform', () => {
     mock.timers.tick(5_000);
     await settle();
 
-    assert.deepEqual(registered.map((a) => a.displayName), ['Basement Dehumidifier', 'Crawlspace Dehumidifier', 'Attic Dehumidifier']);
+    assert.deepEqual(
+      registered.map((a) => a.displayName),
+      ['Basement Dehumidifier', 'Crawlspace Dehumidifier', 'Attic Dehumidifier'],
+    );
   });
 
   it('stops everything when live updates cannot sign in', async () => {
     const { entries, platform, sockets } = setUp();
     await platform.discoverDevices();
 
-    sockets[0].listener.onAuthFailure(new AprilAireAuthError('AprilAire sign-in failed (NotAuthorizedException)'));
+    sockets[0].listener.onAuthFailure(
+      new AprilAireAuthError('AprilAire sign-in failed (NotAuthorizedException)'),
+    );
     assert.ok(sockets.every((s) => s.stopped));
     assert.equal(entries.filter((e) => e.level === 'error').length, 1);
   });

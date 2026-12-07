@@ -2,11 +2,26 @@ import hapNodejs from '@homebridge/hap-nodejs';
 import type { API, Logging, PlatformAccessory } from 'homebridge';
 
 import type { AprilAireAuthError } from '../../src/aprilaire/errors.js';
-import { parseDehumidifierSettings, parseDehumidifierStatus, parseDeviceInfo, parseHierarchy } from '../../src/aprilaire/parse.js';
+import {
+  parseDehumidifierSettings,
+  parseDehumidifierStatus,
+  parseDeviceInfo,
+  parseHierarchy,
+} from '../../src/aprilaire/parse.js';
 import type { LocationSocketListener, WebSocketLike } from '../../src/aprilaire/socket.js';
-import type { DehumidifierSettings, DehumidifierStatus, DeviceInfo, Hierarchy } from '../../src/aprilaire/types.js';
+import type {
+  DehumidifierSettings,
+  DehumidifierStatus,
+  DeviceInfo,
+  Hierarchy,
+} from '../../src/aprilaire/types.js';
 import type { AprilAirePlatform, LiveUpdates, PlatformClient } from '../../src/platform.js';
-import { deviceStatusPayload, hierarchyPayload, settingsPayload, statusPayload } from './fixtures.js';
+import {
+  deviceStatusPayload,
+  hierarchyPayload,
+  settingsPayload,
+  statusPayload,
+} from './fixtures.js';
 
 /** Typed as Homebridge's HAP so tests type-check against the version Homebridge pins. */
 export const hap = hapNodejs as unknown as API['hap'];
@@ -23,9 +38,11 @@ export interface LogEntry {
 
 export function createLog() {
   const entries: LogEntry[] = [];
-  const record = (level: string) => (message: string, ...parameters: unknown[]) => {
-    entries.push({ level, message: [message, ...parameters].join(' ') });
-  };
+  const record =
+    (level: string) =>
+    (message: string, ...parameters: unknown[]) => {
+      entries.push({ level, message: [message, ...parameters].join(' ') });
+    };
   const log = Object.assign(record('info'), {
     prefix: 'AprilAire',
     info: record('info'),
@@ -33,7 +50,8 @@ export function createLog() {
     warn: record('warn'),
     error: record('error'),
     debug: record('debug'),
-    log: (level: string, message: string, ...parameters: unknown[]) => record(level)(message, ...parameters),
+    log: (level: string, message: string, ...parameters: unknown[]) =>
+      record(level)(message, ...parameters),
   });
   return { log: log as unknown as Logging, entries };
 }
@@ -45,10 +63,18 @@ export function createApi() {
     hap,
     platformAccessory: FakePlatformAccessory,
     on: () => api,
-    registerPlatformAccessories: (_plugin: string, _platform: string, accessories: PlatformAccessory[]) => {
+    registerPlatformAccessories: (
+      _plugin: string,
+      _platform: string,
+      accessories: PlatformAccessory[],
+    ) => {
       registered.push(...accessories);
     },
-    unregisterPlatformAccessories: (_plugin: string, _platform: string, accessories: PlatformAccessory[]) => {
+    unregisterPlatformAccessories: (
+      _plugin: string,
+      _platform: string,
+      accessories: PlatformAccessory[],
+    ) => {
       unregistered.push(...accessories);
     },
     updatePlatformAccessories: () => undefined,
@@ -81,7 +107,11 @@ export class FakeLiveUpdates implements LiveUpdates {
   started = false;
   stopped = false;
 
-  constructor(readonly locationId: string, readonly locationName: string, readonly listener: LocationSocketListener) {}
+  constructor(
+    readonly locationId: string,
+    readonly locationName: string,
+    readonly listener: LocationSocketListener,
+  ) {}
 
   start() {
     this.started = true;
@@ -131,7 +161,10 @@ export class FakeWebSocket implements WebSocketLike {
 }
 
 export function createPlatformAccessory(name: string, deviceId: string): PlatformAccessory {
-  return new FakePlatformAccessory(name, hap.uuid.generate(deviceId)) as unknown as PlatformAccessory;
+  return new FakePlatformAccessory(
+    name,
+    hap.uuid.generate(deviceId),
+  ) as unknown as PlatformAccessory;
 }
 
 export class FakeClient implements PlatformClient {

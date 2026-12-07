@@ -1,4 +1,9 @@
-import { AuthenticationDetails, CognitoUser, CognitoUserPool, type CognitoUserSession } from 'amazon-cognito-identity-js';
+import {
+  AuthenticationDetails,
+  CognitoUser,
+  CognitoUserPool,
+  type CognitoUserSession,
+} from 'amazon-cognito-identity-js';
 
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, AprilAireRequestError, errorMessage } from './errors.js';
@@ -18,17 +23,29 @@ export interface AuthLogger {
 }
 
 function classifyCognitoError(err: unknown): Error {
-  const { code, name } = (typeof err === 'object' && err !== null ? err : {}) as { code?: unknown; name?: unknown };
+  const { code, name } = (typeof err === 'object' && err !== null ? err : {}) as {
+    code?: unknown;
+    name?: unknown;
+  };
   const errorCode = String(code ?? name ?? '');
   if (CREDENTIAL_ERROR_CODES.has(errorCode)) {
-    return new AprilAireAuthError(`AprilAire sign-in failed (${errorCode}): ${errorMessage(err)}`, { cause: err });
+    return new AprilAireAuthError(`AprilAire sign-in failed (${errorCode}): ${errorMessage(err)}`, {
+      cause: err,
+    });
   }
-  return new AprilAireRequestError(`AprilAire sign-in request failed: ${errorMessage(err)}`, undefined, { cause: err });
+  return new AprilAireRequestError(
+    `AprilAire sign-in request failed: ${errorMessage(err)}`,
+    undefined,
+    { cause: err },
+  );
 }
 
 /** Signs in to the AprilAire Cognito user pool with SRP and keeps the ID token fresh. */
 export class CognitoAuth implements TokenProvider {
-  private readonly pool = new CognitoUserPool({ UserPoolId: COGNITO_USER_POOL_ID, ClientId: COGNITO_CLIENT_ID });
+  private readonly pool = new CognitoUserPool({
+    UserPoolId: COGNITO_USER_POOL_ID,
+    ClientId: COGNITO_CLIENT_ID,
+  });
   private user?: CognitoUser;
   private session?: CognitoUserSession;
   private stale = false;
@@ -76,13 +93,16 @@ export class CognitoAuth implements TokenProvider {
 
   private refresh(user: CognitoUser, session: CognitoUserSession): Promise<CognitoUserSession> {
     return new Promise((resolve, reject) => {
-      user.refreshSession(session.getRefreshToken(), (err: unknown, refreshed: CognitoUserSession) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(refreshed);
-        }
-      });
+      user.refreshSession(
+        session.getRefreshToken(),
+        (err: unknown, refreshed: CognitoUserSession) => {
+          if (err) {
+            reject(err);
+          } else {
+            resolve(refreshed);
+          }
+        },
+      );
     });
   }
 
@@ -92,7 +112,11 @@ export class CognitoAuth implements TokenProvider {
 
     return new Promise((resolve, reject) => {
       const unsupported = (step: string) => () => {
-        reject(new AprilAireAuthError(`AprilAire sign-in requires ${step}, which this plugin does not support`));
+        reject(
+          new AprilAireAuthError(
+            `AprilAire sign-in requires ${step}, which this plugin does not support`,
+          ),
+        );
       };
       user.authenticateUser(details, {
         onSuccess: (session) => {
@@ -100,7 +124,9 @@ export class CognitoAuth implements TokenProvider {
           resolve(session);
         },
         onFailure: (err: unknown) => reject(classifyCognitoError(err)),
-        newPasswordRequired: unsupported('a new password (sign in to the Healthy Air app to set one)'),
+        newPasswordRequired: unsupported(
+          'a new password (sign in to the Healthy Air app to set one)',
+        ),
         mfaRequired: unsupported('multi-factor authentication'),
         totpRequired: unsupported('multi-factor authentication'),
         selectMFAType: unsupported('multi-factor authentication'),
