@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="homebridge-aprilaire.png" width="450">  
+</p>
+
 # homebridge-aprilaire
 
 A [Homebridge](https://homebridge.io) plugin for AprilAire Wi-Fi dehumidifiers (E-series units such as the E070W, E080W, and E100W) that are set up in the **AprilAire Healthy Air** app.
