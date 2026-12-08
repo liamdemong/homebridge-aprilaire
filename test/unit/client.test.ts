@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 
-import {
-  AprilAireClient,
-  rateLimitRetryMs,
-  type TokenProvider,
-} from '../../src/aprilaire/client.js';
+import { AprilAireClient, type TokenProvider } from '../../src/aprilaire/client.js';
 import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import { createLog } from './fakeHomebridge.js';
 import { settingsPayload, statusPayload } from './fixtures.js';
+
+afterEach(() => {
+  mock.timers.reset();
+});
 
 interface RecordedRequest {
   url: string;
@@ -61,8 +62,9 @@ function setUp(
     }
     return next;
   }) as typeof globalThis.fetch;
-  const client = new AprilAireClient(auth, { fetch, retryDelayMs: 0, ...options });
-  return { auth, client, requests };
+  const { log, entries } = createLog();
+  const client = new AprilAireClient(auth, { fetch, log, retryDelayMs: 0, ...options });
+  return { auth, client, entries, requests };
 }
 
 describe('AprilAireClient', () => {
@@ -194,12 +196,20 @@ describe('AprilAireClient', () => {
     await assert.rejects(client.setMode('dehum-001', 'on'), AprilAireRequestError);
   });
 
-  it('reports how long a rate limit has left', async () => {
-    const { client } = setUp([jsonResponse(429, undefined, { 'retry-after': '90' })]);
-    assert.equal(client.rateLimitRemainingMs(), 0);
+  it('sends requests again once the Retry-After cooldown ends', async () => {
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    const { client, requests } = setUp([
+      jsonResponse(429, undefined, { 'retry-after': '90' }),
+      jsonResponse(200, { locations: [] }),
+    ]);
     await assert.rejects(client.getHierarchy(), AprilAireRateLimitError);
-    const remaining = client.rateLimitRemainingMs();
-    assert.ok(remaining > 89_000 && remaining <= 90_000);
+
+    mock.timers.tick(89_999);
+    await assert.rejects(client.getHierarchy(), AprilAireRateLimitError);
+    assert.equal(requests.length, 1);
+    mock.timers.tick(1);
+    await client.getHierarchy();
+    assert.equal(requests.length, 2);
   });
 
   it('gives up after the last attempt', async () => {
@@ -225,13 +235,47 @@ describe('AprilAireClient', () => {
     assert.equal(requests.length, 1);
   });
 
-  it('uses a 60 second cooldown when Retry-After is missing and caps it at 5 minutes', () => {
-    assert.equal(rateLimitRetryMs(jsonResponse(429)), 60_000);
-    assert.equal(
-      rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '9999' })),
-      5 * 60_000,
-    );
-    assert.equal(rateLimitRetryMs(jsonResponse(429, undefined, { 'retry-after': '0' })), 1_000);
+  it('warns once when a rate limit starts, however many requests it refuses', async () => {
+    const { client, entries } = setUp([
+      jsonResponse(429, undefined, { 'retry-after': '90' }),
+      jsonResponse(429, undefined, { 'retry-after': '90' }),
+    ]);
+
+    await Promise.all([
+      assert.rejects(client.getHierarchy(), AprilAireRateLimitError),
+      assert.rejects(client.getHierarchy(), AprilAireRateLimitError),
+    ]);
+    await assert.rejects(client.getHierarchy(), AprilAireRateLimitError);
+    await assert.rejects(client.setMode('dehum-001', 'off'), AprilAireRateLimitError);
+    const warnings = entries.filter((e) => e.level === 'warn');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /90 seconds/);
+  });
+
+  it('waits 60 seconds without a usable Retry-After, and between 1 second and 5 minutes with one', async () => {
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    const cases: Array<[string | undefined, number]> = [
+      // First, while the mocked clock is still at the epoch the date is relative to.
+      ['Thu, 01 Jan 1970 00:00:45 GMT', 45_000],
+      [undefined, 60_000],
+      ['soon', 60_000],
+      ['30', 30_000],
+      ['0', 1_000],
+      ['9999', 5 * 60_000],
+    ];
+    for (const [retryAfter, cooldownMs] of cases) {
+      const headers: Record<string, string> = retryAfter ? { 'retry-after': retryAfter } : {};
+      const { client, requests } = setUp([
+        jsonResponse(429, undefined, headers),
+        jsonResponse(200, { locations: [] }),
+      ]);
+      await assert.rejects(client.getHierarchy(), AprilAireRateLimitError);
+      mock.timers.tick(cooldownMs - 1);
+      await assert.rejects(client.getHierarchy(), AprilAireRateLimitError, `${retryAfter}`);
+      mock.timers.tick(1);
+      await client.getHierarchy();
+      assert.equal(requests.length, 2, `${retryAfter}`);
+    }
   });
 
   it('does not retry client errors', async () => {

@@ -12,18 +12,21 @@ import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
 import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
-import type { DeviceInfo, DeviceRef, SocketUpdate } from './aprilaire/types.js';
-import type { DehumidifierSnapshot } from './dehumidifierStore.js';
+import type { DeviceRef, SocketUpdate } from './aprilaire/types.js';
+import { LocationFreshness } from './locationFreshness.js';
 import {
   type AccessoryHost,
   AprilAireDehumidifierAccessory,
-  type DehumidifierContext,
+  dehumidifierName,
+  type DeviceReading,
   markAccessoryUnavailable,
 } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
 /** How often devices are polled while their location's live updates are disconnected. */
 const FALLBACK_POLL_MS = 120_000;
+/** Without live updates, HomeKit shows No Response once state is this old: a few fallback polls have failed. */
+const STALE_AFTER_MS = Math.max(3 * FALLBACK_POLL_MS, 5 * 60_000);
 /** Every device is still read this often, in case a live update was missed. */
 const SAFETY_POLL_MS = 15 * 60_000;
 /** The first retry after AprilAire cannot be reached; later ones back off up to `RETRY_DISCOVERY_MAX_MS`. */
@@ -51,11 +54,9 @@ export type PlatformClient = Pick<
   | 'getDehumidifierStatus'
   | 'setMode'
   | 'setHumiditySetpoint'
-  | 'rateLimitRemainingMs'
 >;
 
 export interface LiveUpdates {
-  readonly live: boolean;
   start(): void;
   stop(): void;
 }
@@ -66,9 +67,30 @@ export type OpenLiveUpdates = (
   listener: LocationSocketListener,
 ) => LiveUpdates;
 
-interface DeviceReading extends DehumidifierSnapshot {
-  info?: DeviceInfo;
+/**
+ * The AprilAire cloud, signed in to one account. It owns the account's state: once AprilAire rejects the credentials
+ * it calls `onAuthRejected` once and fails every later request without contacting AprilAire, and while AprilAire is
+ * rate limiting it fails requests without sending them and logs the limit once. Callers only need to give up or retry.
+ */
+export interface Cloud {
+  client: PlatformClient;
+  openLiveUpdates: OpenLiveUpdates;
 }
+
+export type CreateCloud = (
+  log: Logging,
+  credentials: { username: string; password: string },
+  onAuthRejected: (err: AprilAireAuthError) => void,
+) => Cloud;
+
+export const createAprilAireCloud: CreateCloud = (log, { username, password }, onAuthRejected) => {
+  const auth = new CognitoAuth(username, password, log, { onRejected: onAuthRejected });
+  return {
+    client: new AprilAireClient(auth, { log }),
+    openLiveUpdates: (locationId, locationName, listener) =>
+      new LocationSocket(locationId, locationName, auth, log, listener),
+  };
+};
 
 /**
  * Signs in to the AprilAire Healthy Air cloud, registers every dehumidifier on the account,
@@ -79,10 +101,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   public readonly Characteristic: typeof Characteristic;
 
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
-  public readonly staleAfterMs = Math.max(3 * FALLBACK_POLL_MS, 5 * 60_000);
 
   private readonly handlers = new Map<string, AprilAireDehumidifierAccessory>();
   private readonly sockets = new Map<string, LiveUpdates>();
+  private readonly freshnessByLocation = new Map<string, LocationFreshness>();
   /** Devices on the account that are not dehumidifiers, so discovery does not read them again. */
   private readonly otherDevices = new Set<string>();
   /** When each accessory was first found missing from the account. */
@@ -98,28 +120,25 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   private discoveryFailures = 0;
   private polling = false;
   private stopped = false;
-  /** Only to log each rate limit once; the client decides when requests are allowed again. */
-  private rateLimitWarnedUntil = 0;
   private lastSafetyPoll = 0;
 
   constructor(
     public readonly log: Logging,
     public readonly config: AprilAireConfig,
     public readonly api: API,
-    client?: PlatformClient,
-    openLiveUpdates?: OpenLiveUpdates,
+    createCloud: CreateCloud = createAprilAireCloud,
   ) {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
-    if (client) {
-      this.client = client;
-      this.openLiveUpdates = openLiveUpdates;
-    } else if (config.username && config.password) {
-      const auth = new CognitoAuth(config.username, config.password, log);
-      this.client = new AprilAireClient(auth);
-      this.openLiveUpdates = (locationId, locationName, listener) =>
-        new LocationSocket(locationId, locationName, auth, log, listener);
+    if (config.username && config.password) {
+      const cloud = createCloud(
+        log,
+        { username: config.username, password: config.password },
+        (err) => this.stopAfterAuthFailure(err),
+      );
+      this.client = cloud.client;
+      this.openLiveUpdates = cloud.openLiveUpdates;
     } else {
       this.log.error(
         'Set your AprilAire Healthy Air email and password in the plugin settings, then restart Homebridge.',
@@ -140,37 +159,18 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     this.accessories.set(accessory.UUID, accessory);
   }
 
-  /** Stops all cloud activity; retrying with rejected credentials can lock the account. */
-  handleAuthFailure(err: AprilAireAuthError): void {
-    if (this.stopped) {
-      return;
+  freshness(locationId: string): LocationFreshness {
+    let freshness = this.freshnessByLocation.get(locationId);
+    if (!freshness) {
+      freshness = new LocationFreshness(STALE_AFTER_MS);
+      this.freshnessByLocation.set(locationId, freshness);
     }
-    this.log.error(
-      `${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`,
-    );
-    this.stop();
-  }
-
-  /** Logs a rate limit once. The client already refuses requests until it ends, which pauses background reads. */
-  handleRateLimit(err: AprilAireRateLimitError): void {
-    const until = Date.now() + err.retryAfterMs;
-    if (until <= this.rateLimitWarnedUntil) {
-      return;
-    }
-    this.rateLimitWarnedUntil = until;
-    this.log.warn(
-      `AprilAire limited requests. Pausing cloud reads for ${Math.ceil(err.retryAfterMs / 1000)} seconds.`,
-    );
-  }
-
-  /** Whether live updates for the location are connected, so its devices' state is current without polling. */
-  isLive(locationId: string): boolean {
-    return this.sockets.get(locationId)?.live ?? false;
+    return freshness;
   }
 
   /**
-   * Reads the account's device list. Only devices without a handler, or whose access changed, are read in full;
-   * the rest are kept current by live updates and polling.
+   * Reads the account's device list. Only devices without a handler are read in full; the rest are kept current by
+   * live updates and polling.
    */
   async discoverDevices(): Promise<void> {
     if (!this.client || this.stopped) {
@@ -178,11 +178,6 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
     if (this.discovering) {
       this.discoveryRequested = true;
-      return;
-    }
-    const rateLimitMs = this.client.rateLimitRemainingMs();
-    if (rateLimitMs > 0) {
-      this.scheduleDiscovery(rateLimitMs);
       return;
     }
     this.discovering = true;
@@ -199,8 +194,12 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
 
       for (const device of hierarchy.devices) {
         const uuid = this.api.hap.uuid.generate(device.deviceId);
-        if (this.handlers.get(uuid)?.access === device.access) {
+        const handler = this.handlers.get(uuid);
+        if (handler) {
           present.add(uuid);
+          if (handler.updateDevice(device)) {
+            this.api.updatePlatformAccessories([this.accessories.get(uuid)!]);
+          }
           continue;
         }
         if (this.otherDevices.has(device.deviceId)) {
@@ -250,9 +249,8 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
       this.startPolling();
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
-        this.handleAuthFailure(err);
+        // The cloud has already reported it, which stopped the platform.
       } else if (err instanceof AprilAireRateLimitError) {
-        this.handleRateLimit(err);
         this.scheduleDiscovery(err.retryAfterMs);
       } else {
         const delayMs = Math.min(
@@ -289,6 +287,23 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
   }
 
+  /**
+   * Stops all cloud activity; retrying with rejected credentials can lock the account. Nothing will update the
+   * accessories again until a restart, so they answer No Response from now on.
+   */
+  private stopAfterAuthFailure(err: AprilAireAuthError): void {
+    if (this.stopped) {
+      return;
+    }
+    this.log.error(
+      `${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`,
+    );
+    this.stop();
+    for (const accessory of this.accessories.values()) {
+      markAccessoryUnavailable(accessory, this.api.hap);
+    }
+  }
+
   /** Resolves to `undefined` for devices that are not dehumidifiers. Model information is optional. */
   private async readDevice(deviceId: string): Promise<DeviceReading | undefined> {
     const client = this.client!;
@@ -310,49 +325,18 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   }
 
   private setUpDehumidifier(uuid: string, device: DeviceRef, reading: DeviceReading): void {
-    const context: DehumidifierContext = {
-      deviceId: device.deviceId,
-      locationId: device.locationId,
-      displayName: device.roomName ? `${device.roomName} Dehumidifier` : 'AprilAire Dehumidifier',
-      access: device.access,
-      model: reading.info?.model ?? '',
-      firmwareRev: reading.info?.firmwareRev ?? '',
-    };
-    const snapshot = { settings: reading.settings, status: reading.status };
-
     const existing = this.accessories.get(uuid);
+    const accessory = existing ?? new this.api.platformAccessory(dehumidifierName(device), uuid);
+    this.handlers.set(
+      uuid,
+      new AprilAireDehumidifierAccessory(this, accessory, this.client!, device, reading),
+    );
     if (existing) {
-      const previousHandler = this.handlers.get(uuid);
-      if (previousHandler) {
-        this.log.info(
-          `${existing.displayName}: access changed from ${previousHandler.access || 'none'} to ${device.access || 'none'}`,
-        );
-        previousHandler.dispose();
-      } else {
-        this.log.info('Restoring AprilAire dehumidifier from cache:', existing.displayName);
-      }
-      const cached = existing.context.device as Partial<DehumidifierContext> | undefined;
-      existing.context.device = {
-        ...context,
-        displayName: cached?.displayName ?? context.displayName,
-        model: context.model || cached?.model || '',
-        firmwareRev: context.firmwareRev || cached?.firmwareRev || '',
-      };
-      this.handlers.set(
-        uuid,
-        new AprilAireDehumidifierAccessory(this, existing, this.client!, snapshot),
-      );
+      this.log.info('Restoring AprilAire dehumidifier from cache:', existing.displayName);
       this.api.updatePlatformAccessories([existing]);
       return;
     }
-
-    this.log.info('Adding AprilAire dehumidifier:', context.displayName);
-    const accessory = new this.api.platformAccessory(context.displayName, uuid);
-    accessory.context.device = context;
-    this.handlers.set(
-      uuid,
-      new AprilAireDehumidifierAccessory(this, accessory, this.client!, snapshot),
-    );
+    this.log.info('Adding AprilAire dehumidifier:', accessory.displayName);
     this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     this.accessories.set(uuid, accessory);
   }
@@ -441,7 +425,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
         locationNames.get(locationId) || 'AprilAire',
         {
           onUpdates: (updates) => this.handleUpdates(updates),
-          onAuthFailure: (err) => this.handleAuthFailure(err),
+          onLiveChange: (live) => this.freshness(locationId).setLive(live),
         },
       );
       this.sockets.set(locationId, socket);
@@ -471,13 +455,12 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }, FALLBACK_POLL_MS);
   }
 
-  private rateLimitActive(): boolean {
-    return (this.client?.rateLimitRemainingMs() ?? 0) > 0;
-  }
-
-  /** Polls devices without live updates every tick, and every device once per safety interval. */
+  /**
+   * Polls devices without live updates every tick, and every device once per safety interval. While AprilAire is
+   * rate limiting, the client fails these reads without sending them.
+   */
   private async pollAll(): Promise<void> {
-    if (this.polling || this.stopped || this.rateLimitActive()) {
+    if (this.polling || this.stopped) {
       return;
     }
     const safety = Date.now() - this.lastSafetyPoll >= SAFETY_POLL_MS;
@@ -487,10 +470,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     this.polling = true;
     try {
       for (const handler of this.handlers.values()) {
-        if (this.stopped || this.rateLimitActive()) {
+        if (this.stopped) {
           break;
         }
-        if (safety || !this.isLive(handler.locationId)) {
+        if (safety || !this.freshness(handler.locationId).live) {
           await handler.poll();
         }
       }

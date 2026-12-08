@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 
-import { AprilAireAuthError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import type { PlatformAccessory } from 'homebridge';
+
+import {
+  AprilAireAuthError,
+  AprilAireRateLimitError,
+  AprilAireRequestError,
+} from '../../src/aprilaire/errors.js';
 import { AprilAirePlatform, type AprilAireConfig } from '../../src/platform.js';
 import {
   createApi,
@@ -38,15 +44,28 @@ function setUp(client = new FakeClient(), platformConfig: AprilAireConfig = conf
     log,
     platformConfig,
     api,
-    client,
-    (locationId, locationName, listener) => {
-      const socket = new FakeLiveUpdates(locationId, locationName, listener);
-      sockets.push(socket);
-      return socket;
+    (_log, _credentials, onAuthRejected) => {
+      client.onAuthRejected = onAuthRejected;
+      return {
+        client,
+        openLiveUpdates: (locationId, locationName, listener) => {
+          const socket = new FakeLiveUpdates(locationId, locationName, listener);
+          sockets.push(socket);
+          return socket;
+        },
+      };
     },
   );
   platforms.push(platform);
   return { client, entries, platform, registered, unregistered, sockets };
+}
+
+function characteristic(accessory: PlatformAccessory, type: typeof Characteristic.Name) {
+  return accessory.getService(Service.HumidifierDehumidifier)!.getCharacteristic(type);
+}
+
+function info(accessory: PlatformAccessory, type: typeof Characteristic.Model) {
+  return accessory.getService(Service.AccessoryInformation)!.getCharacteristic(type).value;
 }
 
 /** Lets awaited fake reads finish after a mocked timer fires. */
@@ -64,10 +83,9 @@ describe('AprilAirePlatform', () => {
       ['Basement Dehumidifier', 'Crawlspace Dehumidifier'],
     );
     assert.deepEqual(
-      registered.map((a) => a.context.device.deviceId),
+      registered.map((a) => info(a, Characteristic.SerialNumber)),
       ['dehum-001', 'dehum-002'],
     );
-    assert.equal(platform.accessories.size, 2);
 
     const shared = registered[1].getService(Service.HumidifierDehumidifier)!;
     assert.deepEqual(shared.getCharacteristic(Characteristic.Active).props.perms, [
@@ -89,18 +107,21 @@ describe('AprilAirePlatform', () => {
     await platform.discoverDevices();
 
     assert.deepEqual(
-      registered.map((a) => a.context.device.deviceId),
-      ['dehum-002'],
+      registered.map((a) => a.displayName),
+      ['Crawlspace Dehumidifier'],
     );
     assert.equal(unregistered.length, 0, 'one read is not enough to remove an accessory');
-    assert.equal(cached.context.device.displayName, 'Old Name');
-    assert.equal(cached.context.device.model, 'E100W');
+    assert.equal(characteristic(cached, Characteristic.Name).value, 'Old Name');
+    assert.equal(info(cached, Characteristic.Model), 'E100W');
 
-    mock.timers.tick(5 * 60_000);
+    mock.timers.tick(5 * 60_000 - 1);
+    await settle();
+    assert.equal(unregistered.length, 0);
+    mock.timers.tick(1);
     await settle();
     assert.deepEqual(
-      unregistered.map((a) => a.context.device.deviceId),
-      ['dehum-gone'],
+      unregistered.map((a) => a.displayName),
+      ['Gone Dehumidifier'],
     );
   });
 
@@ -193,7 +214,7 @@ describe('AprilAirePlatform', () => {
     assert.deepEqual(client.reads, []);
   });
 
-  it('sets the accessory up again when its access changes', async () => {
+  it('updates the accessory in place when its access changes, without reading it again', async () => {
     const { client, platform, registered } = setUp();
     await platform.discoverDevices();
     const active = registered[1]
@@ -206,11 +227,50 @@ describe('AprilAirePlatform', () => {
         device.deviceId === 'dehum-002' ? { ...device, access: 'manage' } : device,
       ),
     };
+    client.settingsReads = [];
     await platform.discoverDevices();
 
     assert.ok(active.props.perms.includes(Perms.PAIRED_WRITE));
-    assert.equal(registered[1].context.device.access, 'manage');
+    await active.handleSetRequest(Characteristic.Active.ACTIVE);
+    assert.deepEqual(client.writes, [['dehum-002', 'mode', 'on']]);
     assert.equal(registered.length, 2);
+    assert.deepEqual(client.settingsReads, []);
+  });
+
+  it('follows a device to its new location for live updates', async () => {
+    mock.timers.enable({ apis: ['setInterval', 'Date'], now: 0 });
+    const { client, platform, registered, sockets } = setUp();
+    await platform.discoverDevices();
+    client.hierarchy = {
+      devices: client.hierarchy.devices.map((device) =>
+        device.deviceId === 'dehum-001'
+          ? { ...device, locationId: 'location-002', locationName: 'Cabin' }
+          : device,
+      ),
+    };
+
+    await platform.discoverDevices();
+    assert.deepEqual(
+      sockets.filter((s) => !s.stopped).map((s) => s.locationId),
+      ['location-002'],
+      'the old location no longer has a dehumidifier',
+    );
+
+    sockets[1].setLive(true);
+    client.reads = [];
+    mock.timers.tick(2 * 60_000);
+    await settle();
+    assert.deepEqual(client.reads, [], "the new location's live updates keep it current");
+
+    mock.timers.tick(60 * 60_000);
+    assert.equal(
+      await characteristic(
+        registered[0],
+        Characteristic.CurrentRelativeHumidity,
+      ).handleGetRequest(),
+      49,
+      'a quiet unit stays responsive while its new location is live',
+    );
   });
 
   it('reads the device list again when asked during a discovery', async () => {
@@ -267,16 +327,18 @@ describe('AprilAirePlatform', () => {
     assert.equal(entries.filter((e) => e.level === 'warn').length, 1);
   });
 
-  it('waits out a rate limit before reading the device list', async () => {
+  it('waits out a rate limit before reading the device list again', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     const client = new FakeClient();
-    client.rateLimitMs = 30_000;
+    client.rateLimit = new AprilAireRateLimitError('rate limited', 30_000);
     const { platform } = setUp(client);
 
     await platform.discoverDevices();
-    assert.equal(client.hierarchyReads, 0);
-    client.rateLimitMs = 0;
-    mock.timers.tick(30_000);
+    client.rateLimit = undefined;
+    mock.timers.tick(29_999);
+    await settle();
+    assert.equal(client.hierarchyReads, 0, 'no retry before the cooldown ends');
+    mock.timers.tick(1);
     await settle();
     assert.equal(client.hierarchyReads, 1);
   });
@@ -309,17 +371,22 @@ describe('AprilAirePlatform', () => {
   });
 
   it('stops after a sign-in failure instead of retrying', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const client = new FakeClient();
-    client.hierarchyError = new AprilAireAuthError(
+    client.signInError = new AprilAireAuthError(
       'AprilAire sign-in failed (NotAuthorizedException)',
     );
-    const { platform, entries } = setUp(client);
+    const { platform, entries, registered } = setUp(client);
 
     await platform.discoverDevices();
-    client.hierarchyError = undefined;
+    // Even if requests would now succeed, the platform must not try again on its own.
+    client.signInError = undefined;
+    mock.timers.tick(60 * 60_000);
+    await settle();
     await platform.discoverDevices();
 
-    assert.equal(platform.accessories.size, 0);
+    assert.equal(client.hierarchyReads, 0);
+    assert.deepEqual(registered, []);
     assert.equal(entries.filter((e) => e.level === 'error').length, 1);
     assert.match(entries.find((e) => e.level === 'error')!.message, /Check the email and password/);
   });
@@ -366,14 +433,14 @@ describe('AprilAirePlatform', () => {
     mock.timers.enable({ apis: ['setInterval', 'Date'], now: 0 });
     const { client, platform, sockets } = setUp();
     await platform.discoverDevices();
-    sockets[0].live = true;
+    sockets[0].setLive(true);
     client.reads = [];
 
     mock.timers.tick(2 * 60_000);
     await settle();
     assert.deepEqual(client.reads, ['dehum-002']);
 
-    sockets[1].live = true;
+    sockets[1].setLive(true);
     client.reads = [];
     mock.timers.tick(12 * 60_000);
     await settle();
@@ -412,15 +479,83 @@ describe('AprilAirePlatform', () => {
     );
   });
 
-  it('stops everything when live updates cannot sign in', async () => {
-    const { entries, platform, sockets } = setUp();
+  it('stops everything when a HomeKit write finds the credentials rejected', async () => {
+    mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    const { client, entries, platform, registered, sockets } = setUp();
     await platform.discoverDevices();
+    sockets[0].setLive(true);
+    client.signInError = new AprilAireAuthError(
+      'AprilAire sign-in failed (NotAuthorizedException)',
+    );
 
-    sockets[0].listener.onAuthFailure(
-      new AprilAireAuthError('AprilAire sign-in failed (NotAuthorizedException)'),
+    await assert.rejects(
+      registered[0]
+        .getService(Service.HumidifierDehumidifier)!
+        .getCharacteristic(Characteristic.Active)
+        .handleSetRequest(Characteristic.Active.INACTIVE),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
     );
     assert.ok(sockets.every((s) => s.stopped));
-    assert.equal(entries.filter((e) => e.level === 'error').length, 1);
+    assert.match(
+      entries.find((e) => e.level === 'error' && e.message.includes('Check the email'))!.message,
+      /NotAuthorizedException/,
+    );
+    for (const accessory of registered) {
+      assert.equal(
+        characteristic(accessory, Characteristic.Active).statusCode,
+        HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+        'nothing will update it again, so HomeKit sees No Response at once',
+      );
+      await assert.rejects(
+        characteristic(accessory, Characteristic.CurrentRelativeHumidity).handleGetRequest(),
+        (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+      );
+    }
+
+    // Even if requests would now succeed, the platform must not poll again on its own.
+    client.signInError = undefined;
+    client.reads = [];
+    mock.timers.tick(15 * 60_000);
+    await settle();
+    assert.deepEqual(client.reads, []);
+  });
+
+  it('stays quiet while rate limited and polls again once the limit ends', async () => {
+    mock.timers.enable({ apis: ['setInterval', 'Date'], now: 0 });
+    const { client, entries, platform } = setUp();
+    await platform.discoverDevices();
+    client.rateLimit = new AprilAireRateLimitError('rate limited', 60_000);
+    client.reads = [];
+
+    mock.timers.tick(2 * 60_000);
+    await settle();
+    assert.deepEqual(client.reads, []);
+    assert.ok(!entries.some((e) => e.level === 'warn' || e.level === 'error'));
+
+    client.rateLimit = undefined;
+    mock.timers.tick(2 * 60_000);
+    await settle();
+    assert.deepEqual(client.reads, ['dehum-001', 'dehum-002']);
+  });
+
+  it('keeps a quiet unit responsive when its live updates drop', async () => {
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    const { platform, registered, sockets } = setUp();
+    await platform.discoverDevices();
+    sockets[0].setLive(true);
+    const humidity = registered[0]
+      .getService(Service.HumidifierDehumidifier)!
+      .getCharacteristic(Characteristic.CurrentRelativeHumidity);
+
+    mock.timers.tick(60 * 60_000);
+    sockets[0].setLive(false);
+    assert.equal(await humidity.handleGetRequest(), 49);
+
+    mock.timers.tick(6 * 60_000 + 1);
+    await assert.rejects(
+      humidity.handleGetRequest(),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
   });
 
   it('requires credentials', () => {

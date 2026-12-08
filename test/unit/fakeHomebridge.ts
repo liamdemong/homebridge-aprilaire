@@ -1,7 +1,7 @@
 import hapNodejs from '@homebridge/hap-nodejs';
 import type { API, Logging, PlatformAccessory } from 'homebridge';
 
-import type { AprilAireAuthError } from '../../src/aprilaire/errors.js';
+import type { AprilAireAuthError, AprilAireRateLimitError } from '../../src/aprilaire/errors.js';
 import {
   parseDehumidifierSettings,
   parseDehumidifierStatus,
@@ -15,6 +15,7 @@ import type {
   DeviceInfo,
   Hierarchy,
 } from '../../src/aprilaire/types.js';
+import { LocationFreshness } from '../../src/locationFreshness.js';
 import type { LiveUpdates, PlatformClient } from '../../src/platform.js';
 import type { AccessoryHost } from '../../src/platformAccessory.js';
 import {
@@ -83,25 +84,18 @@ export function createApi() {
   return { api: api as unknown as API, registered, unregistered };
 }
 
-/** The subset of the platform that an accessory uses. */
+/** The subset of the platform that an accessory uses, with a real `LocationFreshness` the test drives. */
 export function createAccessoryHost(staleAfterMs = 5 * 60_000) {
   const { log, entries } = createLog();
-  const authFailures: AprilAireAuthError[] = [];
-  const host = {
+  const freshness = new LocationFreshness(staleAfterMs);
+  const platform: AccessoryHost = {
     log,
     api: { hap },
     Service: hap.Service,
     Characteristic: hap.Characteristic,
-    staleAfterMs,
-    live: false,
-    isLive: () => host.live,
-    handleAuthFailure: (err: AprilAireAuthError) => {
-      authFailures.push(err);
-    },
-    handleRateLimit: () => undefined,
+    freshness: () => freshness,
   };
-  const platform: AccessoryHost = host;
-  return { platform, host, entries, authFailures };
+  return { platform, freshness, entries };
 }
 
 export class FakeLiveUpdates implements LiveUpdates {
@@ -121,7 +115,15 @@ export class FakeLiveUpdates implements LiveUpdates {
 
   stop() {
     this.stopped = true;
-    this.live = false;
+    this.setLive(false);
+  }
+
+  /** Plays the server acknowledging or losing the subscription. */
+  setLive(live: boolean) {
+    if (this.live !== live) {
+      this.live = live;
+      this.listener.onLiveChange(live);
+    }
   }
 }
 
@@ -169,6 +171,10 @@ export function createPlatformAccessory(name: string, deviceId: string): Platfor
   ) as unknown as PlatformAccessory;
 }
 
+/**
+ * The cloud as the platform sees it, including the account state the real cloud layer owns: a rejected sign-in is
+ * reported once through `onAuthRejected`, and rejected and rate-limited requests fail without reaching the cloud.
+ */
 export class FakeClient implements PlatformClient {
   hierarchy: Hierarchy = parseHierarchy(hierarchyPayload());
   settings = new Map<string, DehumidifierSettings | undefined | Error>([
@@ -184,7 +190,12 @@ export class FakeClient implements PlatformClient {
   writeErrors: Array<Error | undefined> = [];
   /** When set, writes wait for it after being recorded. */
   writeGate?: Promise<void>;
-  rateLimitMs = 0;
+  /** When set, requests fail as if AprilAire rejected the credentials. The first one reports it. */
+  signInError?: AprilAireAuthError;
+  /** When set, requests fail with it without reaching the cloud, as the real client does during a cooldown. */
+  rateLimit?: AprilAireRateLimitError;
+  onAuthRejected?: (err: AprilAireAuthError) => void;
+  private authReported = false;
   writes: Array<[string, string, unknown]> = [];
   /** Device IDs whose status was read, i.e. polls and full discovery reads. */
   reads: string[] = [];
@@ -194,11 +205,8 @@ export class FakeClient implements PlatformClient {
   /** When set, `getHierarchy` waits for it, so a test can act while discovery is in progress. */
   hierarchyGate?: Promise<void>;
 
-  rateLimitRemainingMs() {
-    return this.rateLimitMs;
-  }
-
   async getHierarchy() {
+    this.refuseIfBlocked();
     this.hierarchyReads++;
     await this.hierarchyGate;
     if (this.hierarchyError) {
@@ -208,11 +216,13 @@ export class FakeClient implements PlatformClient {
   }
 
   async getDeviceInfo(deviceId: string) {
+    this.refuseIfBlocked();
     this.infoReads.push(deviceId);
     return this.info;
   }
 
   async getDehumidifierSettings(deviceId: string) {
+    this.refuseIfBlocked();
     this.settingsReads.push(deviceId);
     const settings = this.settings.get(deviceId);
     if (settings instanceof Error) {
@@ -222,6 +232,7 @@ export class FakeClient implements PlatformClient {
   }
 
   async getDehumidifierStatus(deviceId: string) {
+    this.refuseIfBlocked();
     this.reads.push(deviceId);
     return this.status;
   }
@@ -234,7 +245,21 @@ export class FakeClient implements PlatformClient {
     await this.write([deviceId, 'humiditySetpoint', setpoint]);
   }
 
+  private refuseIfBlocked() {
+    if (this.signInError) {
+      if (!this.authReported) {
+        this.authReported = true;
+        this.onAuthRejected?.(this.signInError);
+      }
+      throw this.signInError;
+    }
+    if (this.rateLimit) {
+      throw this.rateLimit;
+    }
+  }
+
   private async write(write: [string, string, unknown]) {
+    this.refuseIfBlocked();
     this.writes.push(write);
     const error = this.writeErrors.length > 0 ? this.writeErrors.shift() : this.writeError;
     await this.writeGate;

@@ -30,13 +30,13 @@ const MIN_RATE_LIMIT_RETRY_MS = 1_000;
 const MAX_RATE_LIMIT_RETRY_MS = 5 * 60_000;
 
 /** How long to wait after HTTP 429. Honors Retry-After, otherwise 60 seconds, and never longer than 5 minutes. */
-export function rateLimitRetryMs(response: Response, now = Date.now()): number {
+function rateLimitRetryMs(response: Response): number {
   const header = response.headers.get('retry-after')?.trim();
   if (!header) {
     return DEFAULT_RATE_LIMIT_RETRY_MS;
   }
   const seconds = Number(header);
-  const delayMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - now;
+  const delayMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now();
   if (!Number.isFinite(delayMs)) {
     return DEFAULT_RATE_LIMIT_RETRY_MS;
   }
@@ -52,8 +52,14 @@ async function discardBody(response: Response): Promise<void> {
   }
 }
 
+export interface ClientLogger {
+  warn(message: string, ...parameters: unknown[]): void;
+}
+
 export interface AprilAireClientOptions {
   fetch?: typeof fetch;
+  /** Told once when AprilAire starts limiting requests; callers need not log rate limits themselves. */
+  log?: ClientLogger;
   baseUrl?: string;
   timeoutMs?: number;
   maxAttempts?: number;
@@ -72,8 +78,13 @@ interface RequestOptions {
   deadline?: number;
 }
 
+/**
+ * REST client for `device.aprilaire.io`. After HTTP 429 every request fails with `AprilAireRateLimitError`, without
+ * contacting AprilAire, until the cooldown ends, so callers can simply retry later.
+ */
 export class AprilAireClient {
   private readonly fetch: typeof fetch;
+  private readonly log?: ClientLogger;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
@@ -86,6 +97,7 @@ export class AprilAireClient {
     options: AprilAireClientOptions = {},
   ) {
     this.fetch = options.fetch ?? globalThis.fetch;
+    this.log = options.log;
     this.baseUrl = options.baseUrl ?? DEVICE_API_BASE;
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxAttempts = options.maxAttempts ?? 3;
@@ -94,8 +106,8 @@ export class AprilAireClient {
   }
 
   /** How long until requests are allowed again after HTTP 429; 0 when they are allowed now. */
-  rateLimitRemainingMs(now = Date.now()): number {
-    return Math.max(0, this.rateLimitedUntil - now);
+  private rateLimitRemainingMs(): number {
+    return Math.max(0, this.rateLimitedUntil - Date.now());
   }
 
   async getHierarchy(): Promise<Hierarchy> {
@@ -206,11 +218,16 @@ export class AprilAireClient {
 
       if (response.status === 429) {
         const retryAfterMs = rateLimitRetryMs(response);
-        this.rateLimitedUntil = Date.now() + retryAfterMs;
+        if (this.rateLimitRemainingMs() === 0) {
+          this.log?.warn(
+            `AprilAire limited requests. Pausing cloud requests for ${Math.ceil(retryAfterMs / 1000)} seconds.`,
+          );
+        }
+        this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + retryAfterMs);
         const text = await response.text();
         const detail = text.trim() === '' ? '' : `: ${text.slice(0, 200)}`;
         throw new AprilAireRateLimitError(
-          `${method} ${path} was rate limited${detail}. Pausing cloud reads for ${Math.ceil(retryAfterMs / 1000)} seconds.`,
+          `${method} ${path} was rate limited${detail}. Pausing cloud requests for ${Math.ceil(retryAfterMs / 1000)} seconds.`,
           retryAfterMs,
         );
       }
@@ -249,7 +266,7 @@ export class AprilAireClient {
       return;
     }
     throw new AprilAireRateLimitError(
-      `AprilAire is still rate limiting requests. Pausing cloud reads for ${Math.ceil(remainingMs / 1000)} seconds.`,
+      `AprilAire is still rate limiting requests. Pausing cloud requests for ${Math.ceil(remainingMs / 1000)} seconds.`,
       remainingMs,
     );
   }
