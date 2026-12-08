@@ -83,6 +83,17 @@ function isNewer(asOf: string, than: string): boolean {
   return Number.isFinite(a) && Number.isFinite(b) && a > b;
 }
 
+/** The values of the writes `write` replaced that the cloud has not refused, so the unit may still report them. */
+function replacedValues(write: PendingWrite): Array<string | number> {
+  const values: Array<string | number> = [];
+  for (let earlier = write.previous; earlier; earlier = earlier.previous) {
+    if (!earlier.settled) {
+      values.push(earlier.value);
+    }
+  }
+  return values;
+}
+
 /** Returns `undefined` when the update is older than `current`, e.g. a push that arrived after a newer poll. */
 function merge<T extends { asOf: string }>(
   current: T,
@@ -282,16 +293,23 @@ export class DehumidifierStore {
   /**
    * Recomputes the shown settings from the reported ones and the pending writes; returns the writes found unapplied.
    * Only fields in `observed` can refute a write: a push update that changes one field says nothing about the other.
+   *
+   * The unit applies writes in turn, so until the deadline a report of a replaced write does not refute the latest one.
+   * Likewise, after a change back to an earlier value, the old report that already shows it does not confirm it.
    */
   private reconcile(observed: readonly PendingField[]): PendingField[] {
     const now = this.now();
     const settings: DehumidifierSettings = { ...this.reported };
     const unapplied: PendingField[] = [];
     for (const [field, write] of this.pending) {
-      const confirmed = this.reported[field] === write.value;
-      const refuted =
-        (observed.includes(field) && isNewer(this.reported.asOf, write.baseAsOf)) ||
-        now >= write.deadline;
+      const reported = this.reported[field];
+      const replaced = replacedValues(write);
+      const expired = now >= write.deadline;
+      const newer = observed.includes(field) && isNewer(this.reported.asOf, write.baseAsOf);
+      const confirmed =
+        reported === write.value &&
+        (newer || expired || replaced.every((value) => value === write.value));
+      const refuted = expired || (newer && !replaced.some((value) => value === reported));
       if (confirmed || refuted) {
         if (!confirmed) {
           unapplied.push(field);

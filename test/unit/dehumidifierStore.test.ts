@@ -151,6 +151,58 @@ describe('DehumidifierStore', () => {
     assert.equal(store.shown.activity, 'dehumidifying');
   });
 
+  describe('quick successive writes', () => {
+    const report = (store: DehumidifierStore, asOf: string, humiditySetpoint: number) =>
+      store.applyUpdate({
+        type: 'settings',
+        deviceId: 'dehum-001',
+        asOf,
+        settings: { humiditySetpoint },
+      });
+
+    it('keeps showing the latest write while the unit reports one it replaced', () => {
+      const { store } = setUp();
+      void store.write('humiditySetpoint', 50);
+      void store.write('humiditySetpoint', 55);
+      void store.write('humiditySetpoint', 60);
+
+      for (const [asOf, value] of [
+        [T5, 50],
+        [T9, 55],
+      ] as const) {
+        assert.deepEqual(report(store, asOf, value).unapplied, []);
+        assert.equal(store.shown.target, 60);
+      }
+    });
+
+    it('reports the latest write as unapplied if the unit stays at an earlier one', () => {
+      const { clock, store } = setUp();
+      void store.write('humiditySetpoint', 50);
+      void store.write('humiditySetpoint', 55);
+      report(store, T5, 50);
+
+      clock.now += PENDING_WRITE_TIMEOUT_MS;
+      const change = store.applySnapshot({
+        settings: settings({ asOf: T5, humiditySetpoint: 50 }),
+        status: status(),
+      });
+      assert.deepEqual(change.unapplied, ['humiditySetpoint']);
+      assert.equal(store.shown.target, 50);
+    });
+
+    it('does not take an old report as confirming a change back to it', () => {
+      const { store } = setUp();
+      void store.write('humiditySetpoint', 45);
+      void store.write('humiditySetpoint', 52);
+
+      store.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: T5, status: {} });
+      assert.deepEqual(report(store, T5, 45).unapplied, []);
+      assert.equal(store.shown.target, 52);
+      assert.deepEqual(report(store, T9, 52).unapplied, []);
+      assert.equal(store.shown.target, 52);
+    });
+  });
+
   describe('write', () => {
     it('sends writes to a field one at a time, in order', async () => {
       const { sent, store } = setUp();
