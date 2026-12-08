@@ -287,7 +287,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
   }
 
-  /** Stops all cloud activity; retrying with rejected credentials can lock the account. */
+  /**
+   * Stops all cloud activity; retrying with rejected credentials can lock the account. Nothing will update the
+   * accessories again until a restart, so they answer No Response from now on.
+   */
   private stopAfterAuthFailure(err: AprilAireAuthError): void {
     if (this.stopped) {
       return;
@@ -296,6 +299,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
       `${err.message}. Check the email and password in the AprilAire plugin settings, then restart Homebridge.`,
     );
     this.stop();
+    for (const accessory of this.accessories.values()) {
+      markAccessoryUnavailable(accessory, this.api.hap);
+    }
   }
 
   /** Resolves to `undefined` for devices that are not dehumidifiers. Model information is optional. */

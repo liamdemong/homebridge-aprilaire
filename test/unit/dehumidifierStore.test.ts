@@ -172,6 +172,18 @@ describe('DehumidifierStore', () => {
       assert.deepEqual(sent[2].write, { field: 'humiditySetpoint', value: 47 });
     });
 
+    it('does not send a value the field already shows', async () => {
+      const { sent, store } = setUp();
+      await store.write('humiditySetpoint', 52);
+      await store.write('mode', 'on');
+      void store.write('humiditySetpoint', 45);
+      await store.write('humiditySetpoint', 45);
+      assert.deepEqual(
+        sent.map((s) => s.write),
+        [{ field: 'humiditySetpoint', value: 45 }],
+      );
+    });
+
     it('falls back to the reported value and rethrows when the cloud refuses', async () => {
       const { sent, store } = setUp();
       const write = store.write('humiditySetpoint', 45);

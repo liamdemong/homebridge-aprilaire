@@ -188,10 +188,14 @@ export class DehumidifierStore {
 
   /**
    * Shows `value` immediately and sends it after any earlier write to the same field. Resolves once the cloud accepts
-   * it. If the cloud refuses, the field falls back to the latest earlier write the cloud accepted and no report has
+   * it, or at once without sending anything if the field already shows exactly that value.
+   * Comparing the raw setting matters: a reported setpoint outside what HomeKit can display is still worth replacing. If the cloud refuses, the field falls back to the latest earlier write the cloud accepted and no report has
    * settled, or else to the reported value, and the cloud's error is rethrown.
    */
   write<K extends PendingField>(field: K, value: FieldValues[K]): Promise<void> {
+    if (this.settings[field] === value) {
+      return Promise.resolve();
+    }
     const write: PendingWrite = {
       value,
       baseAsOf: this.reported.asOf,

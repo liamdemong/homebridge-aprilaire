@@ -16,7 +16,7 @@ import {
   type DeviceRef,
   type DeviceUpdate,
 } from './aprilaire/types.js';
-import { capabilities, type Capabilities } from './dehumidifierState.js';
+import { capabilities, reported, type Capabilities, type Reported } from './dehumidifierState.js';
 import {
   DehumidifierStore,
   type DehumidifierSnapshot,
@@ -68,7 +68,8 @@ function sameCapabilities(a: Capabilities, b: Capabilities): boolean {
 
 /**
  * Until the cloud has been read, a cached accessory has no handlers: HAP-NodeJS would answer reads with the values saved
- * at shutdown and accept writes without sending them anywhere. This makes it answer "No Response" instead.
+ * at shutdown and accept writes without sending them anywhere. This makes it answer "No Response" instead. The platform
+ * also uses it once cloud activity has stopped for good, after a rejected sign-in.
  * `AprilAireDehumidifierAccessory` replaces these handlers, so it must bind every characteristic it keeps.
  */
 export function markAccessoryUnavailable(accessory: PlatformAccessory, hap: API['hap']): void {
@@ -101,16 +102,20 @@ export function markAccessoryUnavailable(accessory: PlatformAccessory, hap: API[
  * One AprilAire dehumidifier exposed as a HomeKit HumidifierDehumidifier. `DehumidifierStore` holds the state and
  * carries writes through to confirmation; this class maps its `ShownState` to HomeKit, reads the cloud, and logs.
  * HomeKit reads are answered from the last push update or poll, or with No Response once that is no longer current.
- * The characteristics offered follow the device's access and what the unit reports, and change while running.
+ * The characteristics offered follow the device's access and what the unit reports. A control is added as soon as the
+ * unit reports it, but only removed when the accessory is set up again (at startup), so one partial or malformed read
+ * cannot take a control and its automations away. Access changes apply both ways at once.
  */
 export class AprilAireDehumidifierAccessory {
   private readonly service: Service;
   private filterService?: Service;
   private capabilities!: Capabilities;
+  /** What the unit has reported since the accessory was set up; parts only ever turn on. */
+  private reports: Reported;
   private readonly device: DehumidifierContext;
   private readonly log: Logging;
   private readonly store: DehumidifierStore;
-  private readonly freshness: LocationFreshness;
+  private freshness: LocationFreshness;
 
   private pollFailing = false;
 
@@ -189,7 +194,8 @@ export class AprilAireDehumidifierAccessory {
       .getCharacteristic(Characteristic.CurrentRelativeHumidity)
       .onGet(() => this.read(() => this.store.shown.humidity ?? 0));
 
-    this.configure(capabilities(this.device.access, this.store.shown));
+    this.reports = reported(this.store.shown);
+    this.configure(capabilities(this.device.access, this.reports));
     this.pushCharacteristics();
   }
 
@@ -202,15 +208,24 @@ export class AprilAireDehumidifierAccessory {
    * Returns whether the cached context changed, so the platform can save it.
    */
   updateDevice(device: DeviceRef): boolean {
-    if (device.access === this.device.access) {
-      return false;
+    let changed = false;
+    if (device.locationId !== this.device.locationId) {
+      this.log.info(
+        `${this.device.displayName}: moved to ${device.locationName || 'another location'}`,
+      );
+      this.device.locationId = device.locationId;
+      this.freshness = this.host.freshness(device.locationId);
+      changed = true;
     }
-    this.log.info(
-      `${this.device.displayName}: access changed from ${this.device.access || 'none'} to ${device.access || 'none'}`,
-    );
-    this.device.access = device.access;
-    this.updateCapabilities();
-    return true;
+    if (device.access !== this.device.access) {
+      this.log.info(
+        `${this.device.displayName}: access changed from ${this.device.access || 'none'} to ${device.access || 'none'}`,
+      );
+      this.device.access = device.access;
+      this.updateCapabilities();
+      changed = true;
+    }
+    return changed;
   }
 
   /** Reads settings and status from the cloud. Never throws; failures are logged. */
@@ -310,9 +325,15 @@ export class AprilAireDehumidifierAccessory {
     }
   }
 
-  /** Reconfigures characteristics when the access or what the unit reports changes which controls apply. */
+  /** Reconfigures characteristics when the access changes or the unit starts reporting something new. */
   private updateCapabilities(): void {
-    const next = capabilities(this.device.access, this.store.shown);
+    const now = reported(this.store.shown);
+    this.reports = {
+      mode: this.reports.mode || now.mode,
+      target: this.reports.target || now.target,
+      filter: this.reports.filter || now.filter,
+    };
+    const next = capabilities(this.device.access, this.reports);
     if (sameCapabilities(next, this.capabilities)) {
       return;
     }
@@ -411,7 +432,7 @@ export class AprilAireDehumidifierAccessory {
         shown.target,
       );
     }
-    if (this.filterService) {
+    if (this.filterService && shown.filterNeedsService !== undefined) {
       this.publish(
         this.filterService.getCharacteristic(Characteristic.FilterChangeIndication),
         this.filterChangeValue(shown),
@@ -487,9 +508,6 @@ export class AprilAireDehumidifierAccessory {
     ) {
       throw new HapStatusError(HAPStatus.INVALID_VALUE_IN_REQUEST);
     }
-    if (setpoint === this.store.shown.target) {
-      return;
-    }
     this.log.info(
       `${this.device.displayName}: HomeKit asked to set the humidity target to ${setpoint}%`,
     );
@@ -504,7 +522,13 @@ export class AprilAireDehumidifierAccessory {
       await accepted;
     } catch (err) {
       this.pushCharacteristics();
-      this.log.error(`${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`);
+      const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`;
+      if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
+        // The cloud layer already reported these, once.
+        this.log.debug(message);
+      } else {
+        this.log.error(message);
+      }
       const { HapStatusError, HAPStatus } = this.host.api.hap;
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }

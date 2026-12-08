@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 
-import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import type {
   DehumidifierSettings,
   DehumidifierStatus,
@@ -188,6 +188,38 @@ describe('AprilAireDehumidifierAccessory', () => {
     );
   });
 
+  it('sends a humidity target even when HomeKit already shows it, if the unit stores something else', async () => {
+    const { client, service } = setUp({ settings: settings({ humiditySetpoint: 35 }) });
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    assert.equal(threshold.value, 40, 'HomeKit cannot show 35');
+
+    await threshold.handleSetRequest(40);
+    assert.deepEqual(client.writes, [['dehum-001', 'humiditySetpoint', 40]]);
+  });
+
+  it('does not resend a humidity target the unit already has', async () => {
+    const { client, service } = setUp();
+    await service
+      .getCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold)
+      .handleSetRequest(52);
+    assert.deepEqual(client.writes, []);
+  });
+
+  it('fails a write refused during a rate limit without logging another error', async () => {
+    const { client, entries, service } = setUp();
+    client.rateLimit = new AprilAireRateLimitError('AprilAire is still rate limiting', 30_000);
+    const active = service.getCharacteristic(Characteristic.Active);
+
+    await assert.rejects(
+      active.handleSetRequest(Characteristic.Active.INACTIVE),
+      (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    );
+    assert.equal(active.value, Characteristic.Active.ACTIVE);
+    assert.ok(!entries.some((e) => e.level === 'error' || e.level === 'warn'));
+  });
+
   it('restores the previous value and reports no response when a humidity target write fails', async () => {
     const { client, entries, service } = setUp();
     client.writeError = new AprilAireRequestError('HTTP 500', 500);
@@ -270,6 +302,32 @@ describe('AprilAireDehumidifierAccessory', () => {
       ['dehum-001', 'humiditySetpoint', 45],
       ['dehum-001', 'mode', 'off'],
     ]);
+  });
+
+  it('keeps its controls when a read leaves them out', async () => {
+    const { accessory, client, handler, service } = setUp();
+    const filter = accessory.getService(Service.FilterMaintenance)!;
+
+    handler.applySnapshot({
+      settings: settings({
+        asOf: '2026-03-24T00:00:09.000Z',
+        mode: undefined,
+        humiditySetpoint: undefined,
+      }),
+      status: status({ asOf: '2026-03-24T00:00:09.000Z', filterService: undefined }),
+    });
+    assert.equal(accessory.getService(Service.FilterMaintenance), filter);
+    assert.equal(
+      filter.getCharacteristic(Characteristic.FilterChangeIndication).value,
+      Characteristic.FilterChangeIndication.FILTER_OK,
+    );
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    assert.ok(service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold));
+    assert.ok(threshold.props.perms.includes(Perms.PAIRED_WRITE));
+    await threshold.handleSetRequest(45);
+    assert.deepEqual(client.writes, [['dehum-001', 'humiditySetpoint', 45]]);
   });
 
   it('hides the target and power control for externally controlled units', () => {

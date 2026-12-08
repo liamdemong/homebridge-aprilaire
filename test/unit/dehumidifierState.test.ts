@@ -8,6 +8,7 @@ import {
   clampSetpoint,
   currentHumidity,
   isActive,
+  reported,
   targetHumidity,
 } from '../../src/dehumidifierState.js';
 import type { ShownState } from '../../src/dehumidifierStore.js';
@@ -86,20 +87,11 @@ describe('humidity values', () => {
   });
 });
 
-function shown(overrides: Partial<ShownState> = {}): ShownState {
-  return {
-    activity: 'idle',
-    hasMode: true,
-    humidity: 49,
-    target: 52,
-    filterNeedsService: false,
-    ...overrides,
-  };
-}
-
 describe('capabilities', () => {
+  const everything = { mode: true, target: true, filter: true };
+
   it('allows full control for managed internal-control units', () => {
-    assert.deepEqual(capabilities('manage', shown()), {
+    assert.deepEqual(capabilities('manage', everything), {
       canSetPower: true,
       hasTarget: true,
       canSetTarget: true,
@@ -108,24 +100,23 @@ describe('capabilities', () => {
   });
 
   it('is read-only without manage access', () => {
-    const caps = capabilities('view', shown());
+    const caps = capabilities('view', everything);
     assert.equal(caps.canSetPower, false);
     assert.equal(caps.canSetTarget, false);
     assert.equal(caps.hasTarget, true);
   });
 
   it('hides controls the unit does not report', () => {
-    assert.deepEqual(
-      capabilities(
-        'manage',
-        shown({ hasMode: false, target: undefined, filterNeedsService: undefined }),
-      ),
-      {
-        canSetPower: false,
-        hasTarget: false,
-        canSetTarget: false,
-        hasFilter: false,
-      },
-    );
+    assert.deepEqual(capabilities('manage', { mode: false, target: false, filter: false }), {
+      canSetPower: false,
+      hasTarget: false,
+      canSetTarget: false,
+      hasFilter: false,
+    });
+  });
+
+  it('reads what the unit reports from the shown state', () => {
+    const shown: ShownState = { activity: 'idle', hasMode: true, humidity: 49, target: 52 };
+    assert.deepEqual(reported(shown), { mode: true, target: true, filter: false });
   });
 });

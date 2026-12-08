@@ -16,15 +16,29 @@ export interface Capabilities {
   hasFilter: boolean;
 }
 
-/** Which controls HomeKit offers. They follow what the unit reports, so they can change while running. */
-export function capabilities(access: string, shown: ShownState): Capabilities {
-  const canManage = access === 'manage';
-  const hasTarget = shown.target !== undefined;
+/** Which optional values the unit reports. Units under external control report no mode or setpoint. */
+export interface Reported {
+  mode: boolean;
+  target: boolean;
+  filter: boolean;
+}
+
+export function reported(shown: ShownState): Reported {
   return {
-    canSetPower: canManage && shown.hasMode,
-    hasTarget,
-    canSetTarget: canManage && hasTarget,
-    hasFilter: shown.filterNeedsService !== undefined,
+    mode: shown.hasMode,
+    target: shown.target !== undefined,
+    filter: shown.filterNeedsService !== undefined,
+  };
+}
+
+/** Which controls HomeKit offers, given the device's access and what the unit reports. */
+export function capabilities(access: string, reports: Reported): Capabilities {
+  const canManage = access === 'manage';
+  return {
+    canSetPower: canManage && reports.mode,
+    hasTarget: reports.target,
+    canSetTarget: canManage && reports.target,
+    hasFilter: reports.filter,
   };
 }
 

@@ -227,7 +227,7 @@ export class AprilAireClient {
         const text = await response.text();
         const detail = text.trim() === '' ? '' : `: ${text.slice(0, 200)}`;
         throw new AprilAireRateLimitError(
-          `${method} ${path} was rate limited${detail}. Pausing cloud reads for ${Math.ceil(retryAfterMs / 1000)} seconds.`,
+          `${method} ${path} was rate limited${detail}. Pausing cloud requests for ${Math.ceil(retryAfterMs / 1000)} seconds.`,
           retryAfterMs,
         );
       }
@@ -266,7 +266,7 @@ export class AprilAireClient {
       return;
     }
     throw new AprilAireRateLimitError(
-      `AprilAire is still rate limiting requests. Pausing cloud reads for ${Math.ceil(remainingMs / 1000)} seconds.`,
+      `AprilAire is still rate limiting requests. Pausing cloud requests for ${Math.ceil(remainingMs / 1000)} seconds.`,
       remainingMs,
     );
   }

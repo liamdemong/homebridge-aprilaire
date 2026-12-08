@@ -237,6 +237,42 @@ describe('AprilAirePlatform', () => {
     assert.deepEqual(client.settingsReads, []);
   });
 
+  it('follows a device to its new location for live updates', async () => {
+    mock.timers.enable({ apis: ['setInterval', 'Date'], now: 0 });
+    const { client, platform, registered, sockets } = setUp();
+    await platform.discoverDevices();
+    client.hierarchy = {
+      devices: client.hierarchy.devices.map((device) =>
+        device.deviceId === 'dehum-001'
+          ? { ...device, locationId: 'location-002', locationName: 'Cabin' }
+          : device,
+      ),
+    };
+
+    await platform.discoverDevices();
+    assert.deepEqual(
+      sockets.filter((s) => !s.stopped).map((s) => s.locationId),
+      ['location-002'],
+      'the old location no longer has a dehumidifier',
+    );
+
+    sockets[1].setLive(true);
+    client.reads = [];
+    mock.timers.tick(2 * 60_000);
+    await settle();
+    assert.deepEqual(client.reads, [], "the new location's live updates keep it current");
+
+    mock.timers.tick(60 * 60_000);
+    assert.equal(
+      await characteristic(
+        registered[0],
+        Characteristic.CurrentRelativeHumidity,
+      ).handleGetRequest(),
+      49,
+      'a quiet unit stays responsive while its new location is live',
+    );
+  });
+
   it('reads the device list again when asked during a discovery', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     const client = new FakeClient();
@@ -447,6 +483,7 @@ describe('AprilAirePlatform', () => {
     mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
     const { client, entries, platform, registered, sockets } = setUp();
     await platform.discoverDevices();
+    sockets[0].setLive(true);
     client.signInError = new AprilAireAuthError(
       'AprilAire sign-in failed (NotAuthorizedException)',
     );
@@ -463,6 +500,17 @@ describe('AprilAirePlatform', () => {
       entries.find((e) => e.level === 'error' && e.message.includes('Check the email'))!.message,
       /NotAuthorizedException/,
     );
+    for (const accessory of registered) {
+      assert.equal(
+        characteristic(accessory, Characteristic.Active).statusCode,
+        HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+        'nothing will update it again, so HomeKit sees No Response at once',
+      );
+      await assert.rejects(
+        characteristic(accessory, Characteristic.CurrentRelativeHumidity).handleGetRequest(),
+        (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+      );
+    }
 
     // Even if requests would now succeed, the platform must not poll again on its own.
     client.signInError = undefined;
