@@ -169,6 +169,34 @@ describe('AprilAirePlatform', () => {
     );
   });
 
+  it('never removes a listed device, and keeps reading it until it answers', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    const client = new FakeClient();
+    client.settings.set('dehum-002', undefined);
+    const { platform, unregistered } = setUp(client);
+    const cached = createPlatformAccessory('Crawlspace Dehumidifier', 'dehum-002');
+    cached.context.device = { deviceId: 'dehum-002', displayName: 'Crawlspace Dehumidifier' };
+    platform.configureAccessory(cached);
+
+    await platform.discoverDevices();
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(5 * 60_000);
+      await settle();
+    }
+    assert.deepEqual(unregistered, []);
+
+    client.settings.set('dehum-002', client.settings.get('dehum-001'));
+    mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.equal(
+      await cached
+        .getService(Service.HumidifierDehumidifier)!
+        .getCharacteristic(Characteristic.Active)
+        .handleGetRequest(),
+      Characteristic.Active.ACTIVE,
+    );
+  });
+
   it('answers no response for cached accessories until the cloud has been read', async () => {
     const client = new FakeClient();
     client.hierarchyError = new AprilAireRequestError('fetch failed');

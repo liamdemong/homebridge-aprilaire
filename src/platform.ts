@@ -34,7 +34,7 @@ const RETRY_DISCOVERY_MS = 60_000;
 const RETRY_DISCOVERY_MAX_MS = 15 * 60_000;
 const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
 /**
- * An accessory is removed only once its device has been missing from the account for this long, across at least two
+ * An accessory is removed only once its device has been missing from the account's device list for this long, across at least two
  * reads. Removing an accessory loses its HomeKit room, scenes, and automations, so one odd response must not do it.
  */
 const CONFIRM_REMOVAL_MS = 5 * 60_000;
@@ -194,9 +194,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
 
       for (const device of hierarchy.devices) {
         const uuid = this.api.hap.uuid.generate(device.deviceId);
+        // A listed device keeps its accessory, whatever reading it returns.
+        present.add(uuid);
         const handler = this.handlers.get(uuid);
         if (handler) {
-          present.add(uuid);
           if (handler.updateDevice(device)) {
             this.api.updatePlatformAccessories([this.accessories.get(uuid)!]);
           }
@@ -212,21 +213,20 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
           }
           if (reading === undefined) {
             this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
-            if (!this.accessories.has(uuid)) {
+            if (this.accessories.has(uuid)) {
+              // It was a dehumidifier before, so read it again later.
+              this.scheduleDiscovery(REDISCOVER_INCOMPLETE_MS);
+            } else {
               this.otherDevices.add(device.deviceId);
             }
             continue;
           }
-          present.add(uuid);
           this.setUpDehumidifier(uuid, device, reading);
         } catch (err) {
           if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
             throw err;
           }
           complete = false;
-          if (this.accessories.has(uuid)) {
-            present.add(uuid);
-          }
           this.log.warn(`Could not read AprilAire device ${device.deviceId}: ${errorMessage(err)}`);
         }
       }
