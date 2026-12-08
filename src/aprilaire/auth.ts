@@ -25,6 +25,12 @@ export interface AuthLogger {
   debug(message: string, ...parameters: unknown[]): void;
 }
 
+export interface CognitoAuthOptions {
+  timeoutMs?: number;
+  /** Called once, when AprilAire first rejects the credentials. */
+  onRejected?: (err: AprilAireAuthError) => void;
+}
+
 function classifyCognitoError(err: unknown): Error {
   const { code, name } = (typeof err === 'object' && err !== null ? err : {}) as {
     code?: unknown;
@@ -43,7 +49,11 @@ function classifyCognitoError(err: unknown): Error {
   );
 }
 
-/** Signs in to the AprilAire Cognito user pool with SRP and keeps the ID token fresh. */
+/**
+ * Signs in to the AprilAire Cognito user pool with SRP and keeps the ID token fresh.
+ * Once AprilAire rejects the credentials, every later request fails with the same error without contacting Cognito:
+ * signing in again with a rejected password can lock the account. Only a restart (with new settings) clears it.
+ */
 export class CognitoAuth implements TokenProvider {
   private readonly pool = new CognitoUserPool({
     UserPoolId: COGNITO_USER_POOL_ID,
@@ -53,15 +63,24 @@ export class CognitoAuth implements TokenProvider {
   private session?: CognitoUserSession;
   private stale = false;
   private pending?: Promise<string>;
+  private rejected?: AprilAireAuthError;
+  private readonly timeoutMs: number;
+  private readonly onRejected?: (err: AprilAireAuthError) => void;
 
   constructor(
     private readonly username: string,
     private readonly password: string,
     private readonly log: AuthLogger,
-    private readonly timeoutMs = DEFAULT_AUTH_TIMEOUT_MS,
-  ) {}
+    options: CognitoAuthOptions = {},
+  ) {
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
+    this.onRejected = options.onRejected;
+  }
 
   getIdToken(): Promise<string> {
+    if (this.rejected) {
+      return Promise.reject(this.rejected);
+    }
     if (this.session && !this.stale) {
       const idToken = this.session.getIdToken();
       if (idToken.getExpiration() * 1000 - Date.now() > RENEW_BEFORE_EXPIRY_MS) {
@@ -93,10 +112,24 @@ export class CognitoAuth implements TokenProvider {
         this.log.debug('AprilAire session refresh failed, signing in again:', errorMessage(err));
       }
     }
-    this.session = await withTimeout(this.signIn(), this.timeoutMs, 'AprilAire sign-in');
+    try {
+      this.session = await withTimeout(this.signIn(), this.timeoutMs, 'AprilAire sign-in');
+    } catch (err) {
+      if (err instanceof AprilAireAuthError) {
+        this.reject(err);
+      }
+      throw err;
+    }
     this.stale = false;
     this.log.debug('Signed in to AprilAire');
     return this.session.getIdToken().getJwtToken();
+  }
+
+  private reject(err: AprilAireAuthError): void {
+    this.rejected = err;
+    this.user = undefined;
+    this.session = undefined;
+    this.onRejected?.(err);
   }
 
   protected refresh(user: CognitoUser, session: CognitoUserSession): Promise<CognitoUserSession> {

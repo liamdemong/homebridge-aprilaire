@@ -32,7 +32,8 @@ export interface SocketLogger {
 
 export interface LocationSocketListener {
   onUpdates(updates: SocketUpdate[]): void;
-  onAuthFailure(err: AprilAireAuthError): void;
+  /** Called when the subscription is acknowledged, and when it is lost or the socket is stopped. */
+  onLiveChange(live: boolean): void;
 }
 
 export interface LocationSocketOptions {
@@ -43,6 +44,7 @@ export interface LocationSocketOptions {
 /**
  * Keeps one subscription to AprilAire's push updates for a location, reconnecting with backoff.
  * `live` is true while the subscription is acknowledged; state is current without polling only then.
+ * Rejected credentials stop the socket for good; the token provider reports them.
  */
 export class LocationSocket {
   private readonly connectSocket: (url: string) => WebSocketLike;
@@ -86,7 +88,7 @@ export class LocationSocket {
 
   stop(): void {
     this.stopped = true;
-    this.subscribed = false;
+    this.setSubscribed(false);
     this.clearConnectionTimers();
     clearTimeout(this.reconnectTimer);
     const ws = this.ws;
@@ -149,7 +151,6 @@ export class LocationSocket {
     } catch (err) {
       if (err instanceof AprilAireAuthError) {
         this.stop();
-        this.listener.onAuthFailure(err);
       } else if (!this.stopped) {
         const ws = this.ws;
         if (ws) {
@@ -212,7 +213,6 @@ export class LocationSocket {
     if (this.subscribed) {
       return;
     }
-    this.subscribed = true;
     clearTimeout(this.subscribeTimer);
     this.stableTimer = setTimeout(() => {
       this.reconnectDelayMs = RECONNECT_MIN_MS;
@@ -224,6 +224,7 @@ export class LocationSocket {
     }
     this.failures = 0;
     this.pingTimer = setInterval(() => void this.ping(ws), PING_INTERVAL_MS);
+    this.setSubscribed(true);
   }
 
   /** Also renews the subscription when the ID token has been refreshed, since the server checks it per subscription. */
@@ -256,7 +257,7 @@ export class LocationSocket {
   private disconnected(reason: string): void {
     this.clearConnectionTimers();
     const wasLive = this.subscribed;
-    this.subscribed = false;
+    this.setSubscribed(false);
     if (this.stopped) {
       return;
     }
@@ -277,6 +278,14 @@ export class LocationSocket {
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, RECONNECT_MAX_MS);
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => void this.connect(), delayMs);
+  }
+
+  private setSubscribed(subscribed: boolean): void {
+    if (this.subscribed === subscribed) {
+      return;
+    }
+    this.subscribed = subscribed;
+    this.listener.onLiveChange(subscribed);
   }
 
   private clearConnectionTimers(): void {

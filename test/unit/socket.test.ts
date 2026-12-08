@@ -46,7 +46,7 @@ async function setUp() {
   const { log, entries } = createLog();
   const connections: FakeWebSocket[] = [];
   const updates: SocketUpdate[] = [];
-  const authFailures: AprilAireAuthError[] = [];
+  const liveChanges: boolean[] = [];
   const socket = new LocationSocket(
     'location-001',
     'Synthetic Home',
@@ -54,7 +54,7 @@ async function setUp() {
     log,
     {
       onUpdates: (batch) => updates.push(...batch),
-      onAuthFailure: (err) => authFailures.push(err),
+      onLiveChange: (live) => liveChanges.push(live),
     },
     {
       connect: () => {
@@ -67,7 +67,7 @@ async function setUp() {
   sockets.push(socket);
   socket.start();
   await flush();
-  return { auth, authFailures, connections, entries, socket, updates };
+  return { auth, connections, entries, liveChanges, socket, updates };
 }
 
 async function subscribed() {
@@ -89,6 +89,20 @@ describe('LocationSocket', () => {
 
     connections[0].receive({ message: 'Subscribed' });
     assert.equal(socket.live, true);
+  });
+
+  it('reports each change in whether it is live', async () => {
+    const { connections, liveChanges, socket } = await subscribed();
+    connections[0].receive(initialSocketBatch());
+    assert.deepEqual(liveChanges, [true]);
+
+    connections[0].serverClose();
+    mock.timers.tick(2_000);
+    await flush();
+    connections[1].open();
+    connections[1].receive({ message: 'Subscribed' });
+    socket.stop();
+    assert.deepEqual(liveChanges, [true, false, true, false]);
   });
 
   it('delivers updates and counts the first batch as subscribed', async () => {
@@ -231,16 +245,16 @@ describe('LocationSocket', () => {
   });
 
   it('stops for good when the credentials are rejected', async () => {
-    const { auth, authFailures, connections } = await subscribed();
+    const { auth, connections, socket } = await subscribed();
     auth.error = new AprilAireAuthError('bad password');
     connections[0].serverClose();
 
     mock.timers.tick(2_000);
     await flush();
-    assert.equal(authFailures.length, 1);
     mock.timers.tick(10 * 60_000);
     await flush();
     assert.equal(connections.length, 1);
+    assert.equal(socket.live, false);
   });
 
   it('closes the connection when stopped', async () => {

@@ -1,13 +1,26 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 
+import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import type { DehumidifierSettings, DehumidifierStatus } from '../../src/aprilaire/types.js';
-import { PENDING_WRITE_TIMEOUT_MS } from '../../src/dehumidifierState.js';
-import { DehumidifierStore } from '../../src/dehumidifierStore.js';
+import {
+  DehumidifierStore,
+  PENDING_WRITE_TIMEOUT_MS,
+  type SettingsWrite,
+} from '../../src/dehumidifierStore.js';
 
 const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';
 const T9 = '2026-03-24T00:00:09.000Z';
+
+const stores: DehumidifierStore[] = [];
+
+afterEach(() => {
+  for (const store of stores.splice(0)) {
+    store.dispose();
+  }
+  mock.timers.reset();
+});
 
 function settings(overrides: Partial<DehumidifierSettings> = {}): DehumidifierSettings {
   return { asOf: T1, mode: 'on', humiditySetpoint: 52, ...overrides };
@@ -25,44 +38,75 @@ function status(overrides: Partial<DehumidifierStatus> = {}): DehumidifierStatus
   };
 }
 
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+interface SentWrite {
+  write: SettingsWrite;
+  accept(): void;
+  refuse(err?: Error): void;
+}
+
+/** A store whose writes reach a cloud the test answers by hand, one write at a time. */
 function setUp() {
   const clock = { now: 1_000 };
-  const store = new DehumidifierStore({ settings: settings(), status: status() }, () => clock.now);
-  return { clock, store };
+  const sent: SentWrite[] = [];
+  const live = { value: false };
+  let reads = 0;
+  const store = new DehumidifierStore(
+    { settings: settings(), status: status() },
+    {
+      send: (write) =>
+        new Promise<void>((resolve, reject) => {
+          sent.push({
+            write,
+            accept: resolve,
+            refuse: (err = new AprilAireRequestError('HTTP 500', 500)) => reject(err),
+          });
+        }),
+      requestRead: () => reads++,
+      isLive: () => live.value,
+      now: () => clock.now,
+    },
+  );
+  stores.push(store);
+  return { clock, live, sent, store, reads: () => reads };
 }
 
 describe('DehumidifierStore', () => {
-  it('shows a written value until a newer report confirms it', () => {
-    const { store } = setUp();
-    store.beginWrite('humiditySetpoint', 45);
-    assert.equal(store.settings.humiditySetpoint, 45);
-    assert.ok(store.hasPendingWrites());
+  it('shows a written value until a newer report confirms it', async () => {
+    const { sent, store } = setUp();
+    const accepted = store.write('humiditySetpoint', 45);
+    assert.equal(store.shown.target, 45);
+    sent[0].accept();
+    await accepted;
 
     const stale = store.applySnapshot({ settings: settings(), status: status() });
     assert.deepEqual(stale.unapplied, []);
-    assert.equal(store.settings.humiditySetpoint, 45, 'a report as old as the write says nothing');
+    assert.equal(store.shown.target, 45, 'a report as old as the write says nothing');
 
     const confirmed = store.applySnapshot({
       settings: settings({ asOf: T9, humiditySetpoint: 45 }),
       status: status(),
     });
     assert.deepEqual(confirmed.unapplied, []);
-    assert.equal(store.settings.humiditySetpoint, 45);
-    assert.ok(!store.hasPendingWrites());
+    assert.equal(store.shown.target, 45);
   });
 
   it('reports a write the unit did not apply and shows the reported value', () => {
     const { store } = setUp();
-    store.beginWrite('mode', 'off');
+    void store.write('mode', 'off');
+    assert.equal(store.shown.activity, 'inactive');
 
     const change = store.applySnapshot({ settings: settings({ asOf: T9 }), status: status() });
     assert.deepEqual(change.unapplied, ['mode']);
-    assert.equal(store.settings.mode, 'on');
+    assert.equal(store.shown.activity, 'idle');
   });
 
   it('lets a push update refute only the fields it carries', () => {
     const { store } = setUp();
-    store.beginWrite('mode', 'off');
+    void store.write('mode', 'off');
 
     const change = store.applyUpdate({
       type: 'settings',
@@ -71,13 +115,13 @@ describe('DehumidifierStore', () => {
       settings: { humiditySetpoint: 50 },
     });
     assert.deepEqual(change.unapplied, []);
-    assert.equal(store.settings.mode, 'off');
-    assert.equal(store.settings.humiditySetpoint, 50);
+    assert.equal(store.shown.activity, 'inactive');
+    assert.equal(store.shown.target, 50);
   });
 
   it('gives up on a write once its deadline passes', () => {
     const { clock, store } = setUp();
-    store.beginWrite('mode', 'off');
+    void store.write('mode', 'off');
 
     clock.now += PENDING_WRITE_TIMEOUT_MS;
     const change = store.applyUpdate({
@@ -87,7 +131,7 @@ describe('DehumidifierStore', () => {
       status: { isCompOn: true },
     });
     assert.deepEqual(change.unapplied, ['mode']);
-    assert.equal(store.settings.mode, 'on');
+    assert.equal(store.shown.activity, 'dehumidifying');
   });
 
   it('ignores the parts of a read that are older than a push update', () => {
@@ -103,65 +147,171 @@ describe('DehumidifierStore', () => {
       settings: settings({ asOf: T5 }),
       status: status({ asOf: T5, isCompOn: true }),
     });
-    assert.equal(store.settings.humiditySetpoint, 47);
-    assert.equal(store.status.isCompOn, true);
+    assert.equal(store.shown.target, 47);
+    assert.equal(store.shown.activity, 'dehumidifying');
   });
 
-  describe('failWrite', () => {
-    it('falls back to the reported value', () => {
-      const { store } = setUp();
-      const write = store.beginWrite('humiditySetpoint', 45);
-      assert.equal(store.failWrite('humiditySetpoint', write), true);
-      assert.equal(store.settings.humiditySetpoint, 52);
-      assert.ok(!store.hasPendingWrites());
+  describe('write', () => {
+    it('sends writes to a field one at a time, in order', async () => {
+      const { sent, store } = setUp();
+      void store.write('humiditySetpoint', 45);
+      void store.write('humiditySetpoint', 47);
+      void store.write('mode', 'off');
+      await flush();
+      assert.deepEqual(
+        sent.map((s) => s.write),
+        [
+          { field: 'humiditySetpoint', value: 45 },
+          { field: 'mode', value: 'off' },
+        ],
+        'the second target waits for the first; another field does not',
+      );
+
+      sent[0].accept();
+      await flush();
+      assert.deepEqual(sent[2].write, { field: 'humiditySetpoint', value: 47 });
     });
 
-    it('leaves a newer write in place', () => {
-      const { store } = setUp();
-      const first = store.beginWrite('humiditySetpoint', 45);
-      store.beginWrite('humiditySetpoint', 47);
-      assert.equal(store.failWrite('humiditySetpoint', first), false);
-      assert.equal(store.settings.humiditySetpoint, 47);
+    it('falls back to the reported value and rethrows when the cloud refuses', async () => {
+      const { sent, store } = setUp();
+      const write = store.write('humiditySetpoint', 45);
+      const error = new AprilAireRequestError('HTTP 500', 500);
+      sent[0].refuse(error);
+
+      await assert.rejects(write, (err) => err === error);
+      assert.equal(store.shown.target, 52);
     });
 
-    it('falls back to an earlier write the cloud accepted', () => {
-      const { store } = setUp();
-      const first = store.beginWrite('humiditySetpoint', 45);
-      store.acceptWrite(first);
-      const second = store.beginWrite('humiditySetpoint', 47);
-      store.failWrite('humiditySetpoint', second);
-      assert.equal(store.settings.humiditySetpoint, 45);
-      assert.ok(store.hasPendingWrites());
+    it('keeps a newer write when an earlier one fails', async () => {
+      const { sent, store } = setUp();
+      const first = store.write('humiditySetpoint', 45);
+      const second = store.write('humiditySetpoint', 47);
+
+      sent[0].refuse();
+      await assert.rejects(first);
+      assert.equal(store.shown.target, 47);
+      await flush();
+      sent[1].accept();
+      await second;
+      assert.equal(store.shown.target, 47);
     });
 
-    it('skips earlier writes that were never sent or that failed', () => {
-      const { store } = setUp();
-      const accepted = store.beginWrite('humiditySetpoint', 44);
-      store.acceptWrite(accepted);
-      store.beginWrite('humiditySetpoint', 45);
-      const failed = store.beginWrite('humiditySetpoint', 46);
-      const last = store.beginWrite('humiditySetpoint', 47);
-      store.failWrite('humiditySetpoint', failed);
-      store.failWrite('humiditySetpoint', last);
-      assert.equal(store.settings.humiditySetpoint, 44);
+    it('falls back to an earlier write the cloud accepted', async () => {
+      const { sent, store } = setUp();
+      const first = store.write('humiditySetpoint', 45);
+      const second = store.write('humiditySetpoint', 47);
+      sent[0].accept();
+      await first;
+      await flush();
+
+      sent[1].refuse();
+      await assert.rejects(second);
+      assert.equal(store.shown.target, 45);
     });
 
-    it('does not fall back to a write a report already refuted', () => {
-      const { store } = setUp();
-      const first = store.beginWrite('humiditySetpoint', 45);
-      store.acceptWrite(first);
+    it('does not fall back to an earlier write that also failed', async () => {
+      const { sent, store } = setUp();
+      const first = store.write('humiditySetpoint', 45);
+      const second = store.write('humiditySetpoint', 47);
+      sent[0].refuse();
+      await assert.rejects(first);
+      await flush();
+
+      sent[1].refuse();
+      await assert.rejects(second);
+      assert.equal(store.shown.target, 52);
+    });
+
+    it('does not fall back to a write a report already refuted', async () => {
+      const { sent, store } = setUp();
+      const first = store.write('humiditySetpoint', 45);
+      sent[0].accept();
+      await first;
       store.applySnapshot({ settings: settings({ asOf: T5 }), status: status() });
-      assert.equal(store.settings.humiditySetpoint, 52);
+      assert.equal(store.shown.target, 52);
 
-      const second = store.beginWrite('humiditySetpoint', 47);
-      store.failWrite('humiditySetpoint', second);
-      assert.equal(store.settings.humiditySetpoint, 52);
+      const second = store.write('humiditySetpoint', 47);
+      await flush();
+      sent[1].refuse();
+      await assert.rejects(second);
+      assert.equal(store.shown.target, 52);
+    });
+  });
+
+  describe('confirming reads', () => {
+    it('without live updates, reads before an accepted write is due and again after', async () => {
+      mock.timers.enable({ apis: ['setTimeout'] });
+      const { reads, sent, store } = setUp();
+      const write = store.write('mode', 'off');
+      sent[0].accept();
+      await write;
+
+      mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
+      assert.equal(reads(), 1);
+      mock.timers.tick(5_000);
+      assert.equal(reads(), 2);
+    });
+
+    it('only reads after the deadline with live updates, and not once a push update confirms', async () => {
+      mock.timers.enable({ apis: ['setTimeout'] });
+      const { live, reads, sent, store } = setUp();
+      live.value = true;
+      const write = store.write('mode', 'off');
+      sent[0].accept();
+      await write;
+
+      mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
+      assert.equal(reads(), 0);
+      store.applyUpdate({
+        type: 'settings',
+        deviceId: 'dehum-001',
+        asOf: T9,
+        settings: { humiditySetpoint: 52 },
+      });
+      mock.timers.tick(5_000);
+      assert.equal(reads(), 1, 'an update without the mode does not confirm the mode write');
+
+      const again = store.write('mode', 'on');
+      await flush();
+      sent[1].accept();
+      await again;
+      store.applyUpdate({
+        type: 'settings',
+        deviceId: 'dehum-001',
+        asOf: '2026-03-24T00:00:10.000Z',
+        settings: { mode: 'on' },
+      });
+      mock.timers.tick(60_000);
+      assert.equal(reads(), 1);
+    });
+
+    it('does not read for a write the cloud refused', async () => {
+      mock.timers.enable({ apis: ['setTimeout'] });
+      const { reads, sent, store } = setUp();
+      const write = store.write('mode', 'off');
+      sent[0].refuse();
+      await assert.rejects(write);
+
+      mock.timers.tick(60_000);
+      assert.equal(reads(), 0);
+    });
+
+    it('stops reading once disposed', async () => {
+      mock.timers.enable({ apis: ['setTimeout'] });
+      const { reads, sent, store } = setUp();
+      const write = store.write('mode', 'off');
+      sent[0].accept();
+      await write;
+
+      store.dispose();
+      mock.timers.tick(60_000);
+      assert.equal(reads(), 0);
     });
   });
 
   it('reports only changes the unit made, not HomeKit writes', () => {
     const { store } = setUp();
-    store.beginWrite('humiditySetpoint', 45);
+    void store.write('humiditySetpoint', 45);
     assert.deepEqual(store.applySnapshot({ settings: settings(), status: status() }).observed, {});
 
     const change = store.applyUpdate({
@@ -227,11 +377,28 @@ describe('DehumidifierStore', () => {
     assert.equal(store.lastUpdated, 1_000);
 
     clock.now = 2_000;
-    store.beginWrite('mode', 'off');
+    void store.write('mode', 'off');
     store.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: T5 });
     assert.equal(store.lastUpdated, 1_000);
 
     store.applySnapshot({ settings: settings(), status: status() });
     assert.equal(store.lastUpdated, 2_000);
+  });
+
+  it('merges push updates into only the fields they carry', () => {
+    const { store } = setUp();
+    store.applyUpdate({
+      type: 'status',
+      deviceId: 'dehum-001',
+      asOf: T5,
+      status: { humSensors: [{ uid: 1, reading: 58, isControlling: true, status: 'reporting' }] },
+    });
+    assert.deepEqual(store.shown, {
+      activity: 'idle',
+      hasMode: true,
+      humidity: 58,
+      target: 52,
+      filterNeedsService: false,
+    });
   });
 });

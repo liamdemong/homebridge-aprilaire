@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 
-import { AprilAireAuthError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
-import type { DehumidifierSettings, DehumidifierStatus } from '../../src/aprilaire/types.js';
-import {
-  AprilAireDehumidifierAccessory,
-  type DehumidifierContext,
-} from '../../src/platformAccessory.js';
+import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
+import type {
+  DehumidifierSettings,
+  DehumidifierStatus,
+  DeviceRef,
+} from '../../src/aprilaire/types.js';
+import { PENDING_WRITE_TIMEOUT_MS } from '../../src/dehumidifierStore.js';
+import { AprilAireDehumidifierAccessory } from '../../src/platformAccessory.js';
 import { createAccessoryHost, createPlatformAccessory, FakeClient, hap } from './fakeHomebridge.js';
 
 const { Characteristic, Service, HAPStatus, Perms } = hap;
@@ -19,10 +21,6 @@ afterEach(() => {
   }
   mock.timers.reset();
 });
-
-function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
-}
 
 function settings(overrides: Partial<DehumidifierSettings> = {}): DehumidifierSettings {
   return { asOf: '2026-03-24T00:00:01.000Z', mode: 'on', humiditySetpoint: 52, ...overrides };
@@ -40,6 +38,16 @@ function status(overrides: Partial<DehumidifierStatus> = {}): DehumidifierStatus
   };
 }
 
+function device(access = 'manage'): DeviceRef {
+  return {
+    deviceId: 'dehum-001',
+    access,
+    locationId: 'location-001',
+    locationName: 'Synthetic Home',
+    roomName: 'Basement',
+  };
+}
+
 function setUp(
   options: {
     access?: string;
@@ -51,19 +59,17 @@ function setUp(
   const host = createAccessoryHost(options.staleAfterMs);
   const client = new FakeClient();
   const accessory = createPlatformAccessory('Basement Dehumidifier', 'dehum-001');
-  const device: DehumidifierContext = {
-    deviceId: 'dehum-001',
-    locationId: 'location-001',
-    displayName: 'Basement Dehumidifier',
-    access: options.access ?? 'manage',
-    model: 'E100W',
-    firmwareRev: '1.2.3',
-  };
-  accessory.context.device = device;
-  const handler = new AprilAireDehumidifierAccessory(host.platform, accessory, client, {
-    settings: options.settings ?? settings(),
-    status: options.status ?? status(),
-  });
+  const handler = new AprilAireDehumidifierAccessory(
+    host.platform,
+    accessory,
+    client,
+    device(options.access),
+    {
+      settings: options.settings ?? settings(),
+      status: options.status ?? status(),
+      info: { deviceId: 'dehum-001', model: 'E100W', firmwareRev: '1.2.3', hardwareRev: 'B' },
+    },
+  );
   handlers.push(handler);
   const service = accessory.getService(Service.HumidifierDehumidifier)!;
   return { ...host, client, accessory, handler, service };
@@ -194,7 +200,7 @@ describe('AprilAireDehumidifierAccessory', () => {
       (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE,
     );
     assert.equal(threshold.value, 52);
-    assert.ok(entries.some((e) => e.level === 'error' && e.message.includes('humiditySetpoint')));
+    assert.ok(entries.some((e) => e.level === 'error'));
   });
 
   it('restores the previous value and reports no response when a power write fails', async () => {
@@ -208,63 +214,6 @@ describe('AprilAireDehumidifierAccessory', () => {
     );
     assert.equal(active.value, Characteristic.Active.ACTIVE);
     assert.ok(entries.some((e) => e.level === 'error'));
-  });
-
-  it('keeps a newer humidity target when an earlier write fails, and sends them in order', async () => {
-    const { client, service } = setUp();
-    const threshold = service.getCharacteristic(
-      Characteristic.RelativeHumidityDehumidifierThreshold,
-    );
-    let release!: () => void;
-    client.writeGate = new Promise((resolve) => (release = resolve));
-    client.writeErrors = [new AprilAireRequestError('HTTP 500', 500)];
-
-    const first = threshold.handleSetRequest(45);
-    const second = threshold.handleSetRequest(47);
-    await flush();
-    assert.deepEqual(
-      client.writes.map(([, , value]) => value),
-      [45],
-      'the second write waits for the first',
-    );
-
-    release();
-    await assert.rejects(first, (err) => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-    await second;
-    assert.deepEqual(
-      client.writes.map(([, , value]) => value),
-      [45, 47],
-    );
-    assert.equal(threshold.value, 47);
-  });
-
-  it('does not fall back to an earlier write that also failed', async () => {
-    const { client, service } = setUp();
-    const threshold = service.getCharacteristic(
-      Characteristic.RelativeHumidityDehumidifierThreshold,
-    );
-    let release!: () => void;
-    client.writeGate = new Promise((resolve) => (release = resolve));
-    client.writeError = new AprilAireRequestError('HTTP 500', 500);
-
-    const first = threshold.handleSetRequest(45);
-    const second = threshold.handleSetRequest(47);
-    release();
-    await assert.rejects(first);
-    await assert.rejects(second);
-    assert.equal(threshold.value, 52);
-  });
-
-  it('hands sign-in failures during a write to the platform', async () => {
-    const { authFailures, client, service } = setUp();
-    client.writeError = new AprilAireAuthError('bad password');
-
-    await assert.rejects(
-      service
-        .getCharacteristic(Characteristic.Active)
-        .handleSetRequest(Characteristic.Active.INACTIVE),
-    );
-    assert.equal(authFailures.length, 1);
   });
 
   it('is read-only without manage access', async () => {
@@ -281,6 +230,46 @@ describe('AprilAireDehumidifierAccessory', () => {
       (err) => err === HAPStatus.READ_ONLY_CHARACTERISTIC,
     );
     assert.deepEqual(client.writes, []);
+  });
+
+  it('becomes writable when its access changes to manage', async () => {
+    const { client, handler, service } = setUp({ access: 'view' });
+    const active = service.getCharacteristic(Characteristic.Active);
+
+    assert.equal(handler.updateDevice(device('view')), false);
+    assert.equal(handler.updateDevice(device('manage')), true);
+    assert.ok(active.props.perms.includes(Perms.PAIRED_WRITE));
+    await active.handleSetRequest(Characteristic.Active.INACTIVE);
+    assert.deepEqual(client.writes, [['dehum-001', 'mode', 'off']]);
+  });
+
+  it('adds the humidity target and power control once the unit starts reporting them', async () => {
+    const { client, handler, service } = setUp({
+      settings: settings({ mode: undefined, humiditySetpoint: undefined }),
+    });
+    assert.equal(
+      service.testCharacteristic(Characteristic.RelativeHumidityDehumidifierThreshold),
+      false,
+    );
+
+    handler.applyUpdate({
+      type: 'settings',
+      deviceId: 'dehum-001',
+      asOf: '2026-03-24T00:00:09.000Z',
+      settings: { mode: 'on', humiditySetpoint: 50 },
+    });
+    const threshold = service.getCharacteristic(
+      Characteristic.RelativeHumidityDehumidifierThreshold,
+    );
+    assert.equal(threshold.value, 50);
+    await threshold.handleSetRequest(45);
+    await service
+      .getCharacteristic(Characteristic.Active)
+      .handleSetRequest(Characteristic.Active.INACTIVE);
+    assert.deepEqual(client.writes, [
+      ['dehum-001', 'humiditySetpoint', 45],
+      ['dehum-001', 'mode', 'off'],
+    ]);
   });
 
   it('hides the target and power control for externally controlled units', () => {
@@ -338,7 +327,7 @@ describe('AprilAireDehumidifierAccessory', () => {
   });
 
   it('applies push updates without touching fields they leave out', () => {
-    const { entries, handler, service } = setUp();
+    const { handler, service } = setUp();
 
     handler.applyUpdate({
       type: 'status',
@@ -346,13 +335,6 @@ describe('AprilAireDehumidifierAccessory', () => {
       asOf: '2026-03-24T00:00:09.000Z',
       status: { isCompOn: true },
     });
-    assert.ok(
-      entries.some(
-        (e) =>
-          e.level === 'debug' &&
-          e.message.includes('the dehumidifier reported it is dehumidifying'),
-      ),
-    );
     assert.equal(
       service.getCharacteristic(Characteristic.CurrentHumidifierDehumidifierState).value,
       Characteristic.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
@@ -391,49 +373,20 @@ describe('AprilAireDehumidifierAccessory', () => {
     );
   });
 
-  it('confirms a write from a push update and skips the confirmation polls', async () => {
+  it('reads the cloud to confirm a write once its deadline passes without a push update', async () => {
     mock.timers.enable({ apis: ['setTimeout'] });
-    const { client, entries, handler, host, service } = setUp();
-    host.live = true;
+    const { client, freshness, service } = setUp();
+    freshness.setLive(true);
     const active = service.getCharacteristic(Characteristic.Active);
+    client.settings.set('dehum-001', settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'off' }));
 
     await active.handleSetRequest(Characteristic.Active.INACTIVE);
-    handler.applyUpdate({
-      type: 'settings',
-      deviceId: 'dehum-001',
-      asOf: '2026-03-24T00:00:09.000Z',
-      settings: { humiditySetpoint: 52 },
-    });
-    assert.equal(
-      active.value,
-      Characteristic.Active.INACTIVE,
-      'an update without the mode says nothing about the mode write',
-    );
-
-    handler.applyUpdate({
-      type: 'settings',
-      deviceId: 'dehum-001',
-      asOf: '2026-03-24T00:00:10.000Z',
-      settings: { mode: 'off' },
-    });
-    mock.timers.tick(60_000);
-    assert.equal(active.value, Characteristic.Active.INACTIVE);
-    assert.deepEqual(client.reads, []);
-    assert.ok(!entries.some((e) => e.level === 'warn'));
-  });
-
-  it('polls to confirm a write when no push update arrives', async () => {
-    mock.timers.enable({ apis: ['setTimeout'] });
-    const { client, host, service } = setUp();
-    host.live = true;
-
-    await service
-      .getCharacteristic(Characteristic.Active)
-      .handleSetRequest(Characteristic.Active.INACTIVE);
-    mock.timers.tick(30_000);
-    assert.deepEqual(client.reads, []);
-    mock.timers.tick(1_000);
+    mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
+    assert.deepEqual(client.reads, [], 'live updates get until the deadline to confirm it');
+    mock.timers.tick(5_000);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(client.reads, ['dehum-001']);
+    assert.equal(active.value, Characteristic.Active.INACTIVE);
   });
 
   it('reports no response while AprilAire says the unit is offline', async () => {
@@ -497,8 +450,8 @@ describe('AprilAireDehumidifierAccessory', () => {
 
   it('stays responsive without updates while live updates are connected', async () => {
     mock.timers.enable({ apis: ['Date'], now: 0 });
-    const { host, service } = setUp({ staleAfterMs: 60_000 });
-    host.live = true;
+    const { freshness, service } = setUp({ staleAfterMs: 60_000 });
+    freshness.setLive(true);
 
     mock.timers.tick(60 * 60_000);
     assert.equal(
@@ -507,7 +460,7 @@ describe('AprilAireDehumidifierAccessory', () => {
     );
   });
 
-  it('marks no response after repeated poll failures, then clears it when a read succeeds', async () => {
+  it('marks no response once polls have failed for longer than the stale period, then clears it when one succeeds', async () => {
     mock.timers.enable({ apis: ['Date'], now: 0 });
     const { client, handler, service } = setUp({ staleAfterMs: 60_000 });
     const active = service.getCharacteristic(Characteristic.Active);

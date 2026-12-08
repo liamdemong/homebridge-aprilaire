@@ -8,12 +8,9 @@ import {
   clampSetpoint,
   currentHumidity,
   isActive,
-  mergeSettings,
-  mergeStatus,
-  reconcileSettings,
   targetHumidity,
-  type PendingWrites,
 } from '../../src/dehumidifierState.js';
+import type { ShownState } from '../../src/dehumidifierStore.js';
 
 function status(overrides: Partial<DehumidifierStatus> = {}): DehumidifierStatus {
   return {
@@ -89,9 +86,20 @@ describe('humidity values', () => {
   });
 });
 
+function shown(overrides: Partial<ShownState> = {}): ShownState {
+  return {
+    activity: 'idle',
+    hasMode: true,
+    humidity: 49,
+    target: 52,
+    filterNeedsService: false,
+    ...overrides,
+  };
+}
+
 describe('capabilities', () => {
   it('allows full control for managed internal-control units', () => {
-    assert.deepEqual(capabilities('manage', settings(), status()), {
+    assert.deepEqual(capabilities('manage', shown()), {
       canSetPower: true,
       hasTarget: true,
       canSetTarget: true,
@@ -100,7 +108,7 @@ describe('capabilities', () => {
   });
 
   it('is read-only without manage access', () => {
-    const caps = capabilities('view', settings(), status());
+    const caps = capabilities('view', shown());
     assert.equal(caps.canSetPower, false);
     assert.equal(caps.canSetTarget, false);
     assert.equal(caps.hasTarget, true);
@@ -110,8 +118,7 @@ describe('capabilities', () => {
     assert.deepEqual(
       capabilities(
         'manage',
-        settings({ mode: undefined, humiditySetpoint: undefined }),
-        status({ filterService: undefined }),
+        shown({ hasMode: false, target: undefined, filterNeedsService: undefined }),
       ),
       {
         canSetPower: false,
@@ -120,101 +127,5 @@ describe('capabilities', () => {
         hasFilter: false,
       },
     );
-  });
-});
-
-describe('reconcileSettings', () => {
-  const baseAsOf = '2026-03-24T00:00:01.000Z';
-  const now = 1_000_000;
-  const pending: PendingWrites = { mode: { value: 'off', baseAsOf, deadline: now + 30_000 } };
-
-  it('keeps the written value while the unit has not reported a newer snapshot', () => {
-    const result = reconcileSettings(settings({ asOf: baseAsOf, mode: 'on' }), pending, now);
-    assert.equal(result.settings.mode, 'off');
-    assert.deepEqual(result.pending, pending);
-    assert.deepEqual(result.unapplied, []);
-  });
-
-  it('confirms the write once the unit reports the new value', () => {
-    const result = reconcileSettings(
-      settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'off' }),
-      pending,
-      now,
-    );
-    assert.equal(result.settings.mode, 'off');
-    assert.deepEqual(result.pending, {});
-    assert.deepEqual(result.unapplied, []);
-  });
-
-  it('accepts the reported value when a newer snapshot disagrees', () => {
-    const result = reconcileSettings(
-      settings({ asOf: '2026-03-24T00:00:09.000Z', mode: 'on' }),
-      pending,
-      now,
-    );
-    assert.equal(result.settings.mode, 'on');
-    assert.deepEqual(result.pending, {});
-    assert.deepEqual(result.unapplied, ['mode']);
-  });
-
-  it('gives up on the write after the deadline', () => {
-    const result = reconcileSettings(
-      settings({ asOf: baseAsOf, mode: 'on' }),
-      pending,
-      now + 30_000,
-    );
-    assert.equal(result.settings.mode, 'on');
-    assert.deepEqual(result.unapplied, ['mode']);
-  });
-
-  it('tracks each field independently', () => {
-    const both: PendingWrites = {
-      ...pending,
-      humiditySetpoint: { value: 45, baseAsOf, deadline: now + 30_000 },
-    };
-    const result = reconcileSettings(
-      settings({ asOf: baseAsOf, mode: 'off', humiditySetpoint: 52 }),
-      both,
-      now,
-    );
-    assert.equal(result.settings.mode, 'off');
-    assert.equal(result.settings.humiditySetpoint, 45);
-    assert.deepEqual(Object.keys(result.pending), ['humiditySetpoint']);
-  });
-
-  it('only lets a newer update refute fields it actually reports', () => {
-    const incoming = settings({
-      asOf: '2026-03-24T00:00:09.000Z',
-      mode: 'on',
-      humiditySetpoint: 48,
-    });
-    const result = reconcileSettings(incoming, pending, now, ['humiditySetpoint']);
-    assert.equal(result.settings.mode, 'off');
-    assert.equal(result.settings.humiditySetpoint, 48);
-    assert.deepEqual(result.pending, pending);
-    assert.deepEqual(result.unapplied, []);
-  });
-});
-
-describe('merging push updates', () => {
-  it('changes only the fields an update carries', () => {
-    assert.deepEqual(
-      mergeSettings(settings(), '2026-03-24T00:00:09.000Z', { humiditySetpoint: 48 }),
-      {
-        asOf: '2026-03-24T00:00:09.000Z',
-        mode: 'on',
-        humiditySetpoint: 48,
-      },
-    );
-    assert.deepEqual(mergeStatus(status(), '2026-03-24T00:00:09.000Z', { isCompOn: true }), {
-      ...status(),
-      asOf: '2026-03-24T00:00:09.000Z',
-      isCompOn: true,
-    });
-  });
-
-  it('ignores updates older than the current state', () => {
-    assert.equal(mergeSettings(settings(), '2026-03-24T00:00:00.000Z', { mode: 'off' }), undefined);
-    assert.equal(mergeStatus(status(), '2026-03-24T00:00:00.000Z', { isCompOn: true }), undefined);
   });
 });
