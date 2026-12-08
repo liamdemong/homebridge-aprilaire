@@ -87,7 +87,9 @@ This builds the plugin, links it, and starts Homebridge in debug mode with `./te
 - `src/aprilaire/client.ts` calls the `device.aprilaire.io` REST API.
 - `src/aprilaire/socket.ts` keeps a `socket.aprilaire.io` live-update subscription for each location.
 - `src/aprilaire/parse.ts` and `src/aprilaire/types.ts` turn API responses and live updates into typed state.
-- `src/dehumidifierState.ts` maps that state to HomeKit values, merges partial live updates, and reconciles in-flight writes.
+- `src/dehumidifierState.ts` says what reported values mean: activity, humidity, and which controls a unit supports.
+- `src/dehumidifierStore.ts` holds each unit's state, merging partial live updates and tracking HomeKit writes until they are confirmed.
+- `src/locationFreshness.ts` decides whether a location's state is still current enough to show.
 - `src/platform.ts` discovers dehumidifiers, routes live updates, and polls as a fallback.
 - `src/platformAccessory.ts` exposes each dehumidifier to HomeKit.
 
