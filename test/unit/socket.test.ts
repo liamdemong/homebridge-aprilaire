@@ -7,7 +7,7 @@ import type { SocketUpdate } from '../../src/aprilaire/types.js';
 import { createLog, FakeWebSocket } from './fakeHomebridge.js';
 import { initialSocketBatch } from './fixtures.js';
 
-const sockets: LocationSocket[] = [];
+const sockets: Array<LocationSocket> = [];
 
 afterEach(() => {
   for (const socket of sockets.splice(0)) {
@@ -44,9 +44,9 @@ async function setUp() {
   mock.method(Math, 'random', () => 0);
   const auth = new FakeAuth();
   const { log, entries } = createLog();
-  const connections: FakeWebSocket[] = [];
-  const updates: SocketUpdate[] = [];
-  const liveChanges: boolean[] = [];
+  const connections: Array<FakeWebSocket> = [];
+  const updates: Array<SocketUpdate> = [];
+  const liveChanges: Array<boolean> = [];
   const socket = new LocationSocket(
     'location-001',
     'Synthetic Home',

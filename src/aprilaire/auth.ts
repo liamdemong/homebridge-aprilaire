@@ -22,7 +22,7 @@ const CREDENTIAL_ERROR_CODES = new Set([
 ]);
 
 export interface AuthLogger {
-  debug(message: string, ...parameters: unknown[]): void;
+  debug(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface CognitoAuthOptions {

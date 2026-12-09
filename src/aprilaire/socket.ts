@@ -25,13 +25,13 @@ export interface WebSocketLike {
 }
 
 export interface SocketLogger {
-  info(message: string, ...parameters: unknown[]): void;
-  warn(message: string, ...parameters: unknown[]): void;
-  debug(message: string, ...parameters: unknown[]): void;
+  info(message: string, ...parameters: Array<unknown>): void;
+  warn(message: string, ...parameters: Array<unknown>): void;
+  debug(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface LocationSocketListener {
-  onUpdates(updates: SocketUpdate[]): void;
+  onUpdates(updates: Array<SocketUpdate>): void;
   /** Called when the subscription is acknowledged, and when it is lost or the socket is stopped. */
   onLiveChange(live: boolean): void;
 }

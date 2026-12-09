@@ -16,7 +16,7 @@ export interface DeviceRef {
 }
 
 export interface Hierarchy {
-  devices: DeviceRef[];
+  devices: Array<DeviceRef>;
 }
 
 export interface DeviceInfo {
@@ -43,7 +43,7 @@ export interface DehumidifierStatus {
   equipmentStatus: string;
   isCompOn: boolean;
   isDehumFanOn: boolean;
-  humSensors: HumiditySensor[];
+  humSensors: Array<HumiditySensor>;
   filterService?: FilterService;
 }
 
@@ -78,5 +78,5 @@ export type SocketFrame =
   | { kind: 'pong' }
   | { kind: 'subscribed' }
   | { kind: 'forbidden' }
-  | { kind: 'updates'; updates: SocketUpdate[] }
+  | { kind: 'updates'; updates: Array<SocketUpdate> }
   | { kind: 'invalid' };

@@ -13,7 +13,7 @@ const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';
 const T9 = '2026-03-24T00:00:09.000Z';
 
-const stores: DehumidifierStore[] = [];
+const stores: Array<DehumidifierStore> = [];
 
 afterEach(() => {
   for (const store of stores.splice(0)) {
@@ -51,7 +51,7 @@ interface SentWrite {
 /** A store whose writes reach a cloud the test answers by hand, one write at a time. */
 function setUp() {
   const clock = { now: 1_000 };
-  const sent: SentWrite[] = [];
+  const sent: Array<SentWrite> = [];
   const live = { value: false };
   let reads = 0;
   const store = new DehumidifierStore(

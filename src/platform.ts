@@ -433,7 +433,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
   }
 
-  private handleUpdates(updates: SocketUpdate[]): void {
+  private handleUpdates(updates: Array<SocketUpdate>): void {
     for (const update of updates) {
       if (update.type === 'refresh') {
         this.log.debug('AprilAire reported an account change; reading the device list again');

@@ -58,7 +58,7 @@ describe('CognitoAuth', () => {
   });
 
   it('never signs in again after the credentials are rejected, and reports it once', async () => {
-    const rejections: AprilAireAuthError[] = [];
+    const rejections: Array<AprilAireAuthError> = [];
     const auth = new ScriptedAuth('you@example.com', 'wrong', createLog().log, {
       onRejected: (err) => rejections.push(err),
     });
@@ -74,7 +74,7 @@ describe('CognitoAuth', () => {
   });
 
   it('keeps signing in after failures that are not about the credentials', async () => {
-    const rejections: AprilAireAuthError[] = [];
+    const rejections: Array<AprilAireAuthError> = [];
     const auth = new ScriptedAuth('you@example.com', 'secret', createLog().log, {
       onRejected: (err) => rejections.push(err),
     });

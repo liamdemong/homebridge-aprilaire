@@ -13,7 +13,7 @@ import { createAccessoryHost, createPlatformAccessory, FakeClient, hap } from '.
 
 const { Characteristic, Service, HAPStatus, Perms } = hap;
 
-const handlers: AprilAireDehumidifierAccessory[] = [];
+const handlers: Array<AprilAireDehumidifierAccessory> = [];
 
 afterEach(() => {
   for (const handler of handlers.splice(0)) {

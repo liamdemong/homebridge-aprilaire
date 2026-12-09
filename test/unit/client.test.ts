@@ -40,7 +40,7 @@ function setUp(
   options: { writeTimeoutMs?: number } = {},
 ) {
   const auth = new FakeAuth();
-  const requests: RecordedRequest[] = [];
+  const requests: Array<RecordedRequest> = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     requests.push({
       url: String(input),

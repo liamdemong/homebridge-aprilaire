@@ -15,7 +15,7 @@ export interface DehumidifierSnapshot {
 /** The settings HomeKit can write. */
 export type PendingField = 'mode' | 'humiditySetpoint';
 
-const PENDING_FIELDS: readonly PendingField[] = ['mode', 'humiditySetpoint'];
+const PENDING_FIELDS: ReadonlyArray<PendingField> = ['mode', 'humiditySetpoint'];
 
 export interface FieldValues {
   mode: 'on' | 'off';
@@ -46,7 +46,7 @@ export interface ShownState {
 
 export interface StateChange {
   /** HomeKit writes that a newer report or the deadline showed the unit did not apply. */
-  unapplied: PendingField[];
+  unapplied: Array<PendingField>;
   /** What the unit's report changed in `ShownState`, new values only. Never includes HomeKit's own writes. */
   observed: Partial<ShownState>;
   /** Set when the unit went offline or came back. */
@@ -134,7 +134,7 @@ export class DehumidifierStore {
   private readonly pending = new Map<PendingField, PendingWrite>();
   /** Per field, the write being sent; the next one waits so the cloud receives them in order. */
   private readonly sending = new Map<PendingField, Promise<void>>();
-  private confirmTimers: NodeJS.Timeout[] = [];
+  private confirmTimers: Array<NodeJS.Timeout> = [];
   private disposed = false;
   private updatedAt: number;
   private offlineSince?: string;
@@ -187,7 +187,7 @@ export class DehumidifierStore {
       case 'settings':
         return this.update(
           merge(this.reported, update.asOf, update.settings),
-          Object.keys(update.settings) as PendingField[],
+          Object.keys(update.settings) as Array<PendingField>,
           undefined,
         );
       case 'status':
@@ -265,7 +265,7 @@ export class DehumidifierStore {
 
   private update(
     settings: DehumidifierSettings | undefined,
-    observed: readonly PendingField[],
+    observed: ReadonlyArray<PendingField>,
     status: DehumidifierStatus | undefined,
   ): StateChange {
     const before = this.shown;
@@ -297,10 +297,10 @@ export class DehumidifierStore {
    * The unit applies writes in turn, so until the deadline a report of a replaced write does not refute the latest one.
    * Likewise, after a change back to an earlier value, the old report that already shows it does not confirm it.
    */
-  private reconcile(observed: readonly PendingField[]): PendingField[] {
+  private reconcile(observed: ReadonlyArray<PendingField>): Array<PendingField> {
     const now = this.now();
     const settings: DehumidifierSettings = { ...this.reported };
-    const unapplied: PendingField[] = [];
+    const unapplied: Array<PendingField> = [];
     for (const [field, write] of this.pending) {
       const reported = this.reported[field];
       const replaced = replacedValues(write);

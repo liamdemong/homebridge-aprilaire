@@ -53,7 +53,7 @@ async function discardBody(response: Response): Promise<void> {
 }
 
 export interface ClientLogger {
-  warn(message: string, ...parameters: unknown[]): void;
+  warn(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface AprilAireClientOptions {

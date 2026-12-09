@@ -20,7 +20,7 @@ import {
 
 const { Characteristic, Service, Perms, HAPStatus } = hap;
 
-const platforms: AprilAirePlatform[] = [];
+const platforms: Array<AprilAirePlatform> = [];
 
 afterEach(() => {
   for (const platform of platforms.splice(0)) {
@@ -39,7 +39,7 @@ const config: AprilAireConfig = {
 function setUp(client = new FakeClient(), platformConfig: AprilAireConfig = config) {
   const { log, entries } = createLog();
   const { api, registered, unregistered } = createApi();
-  const sockets: FakeLiveUpdates[] = [];
+  const sockets: Array<FakeLiveUpdates> = [];
   const platform = new AprilAirePlatform(
     log,
     platformConfig,
