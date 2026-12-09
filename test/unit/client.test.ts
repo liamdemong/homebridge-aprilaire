@@ -191,7 +191,7 @@ describe('AprilAireClient', () => {
       invalidate: () => undefined,
     };
     const client = new AprilAireClient(auth, {
-      fetch: (() => assert.fail('no request without a token')) as typeof fetch,
+      fetch: () => assert.fail('no request without a token'),
       writeTimeoutMs: 20,
     });
     await assert.rejects(client.setMode('dehum-001', 'on'), AprilAireRequestError);
