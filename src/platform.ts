@@ -319,7 +319,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
     const [status, info] = await Promise.all([
       client.getDehumidifierStatus(deviceId),
-      client.getDeviceInfo(deviceId).catch((error) => {
+      client.getDeviceInfo(deviceId).catch((error: unknown) => {
         if (error instanceof AprilAireRateLimitError) {
           throw error;
         }
