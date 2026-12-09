@@ -24,7 +24,6 @@ export default defineConfig({
     'quality/no-chained-type-assertions': 'off',
     'quality/no-known-value-widening': 'off',
     'quality/no-object-parameters': 'off',
-    'quality/no-unknown-returns': 'off',
     'quality/no-unsafe-dictionary-type': 'off',
     'typescript/no-unsafe-type-assertion': 'off',
   },
@@ -41,6 +40,14 @@ export default defineConfig({
             ],
           },
         ],
+      },
+    },
+    {
+      // The REST client's private request helpers return raw response bodies by design; its public
+      // methods pass them to parse.ts and return typed state.
+      files: ['src/aprilaire/client.ts'],
+      rules: {
+        'quality/no-unknown-returns': 'off',
       },
     },
   ],
