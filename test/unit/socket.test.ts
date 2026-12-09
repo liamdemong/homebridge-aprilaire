@@ -7,7 +7,7 @@ import type { SocketUpdate } from '../../src/aprilaire/types.js';
 import { createLog, FakeWebSocket } from './fakeHomebridge.js';
 import { initialSocketBatch } from './fixtures.js';
 
-const sockets: LocationSocket[] = [];
+const sockets: Array<LocationSocket> = [];
 
 afterEach(() => {
   for (const socket of sockets.splice(0)) {
@@ -36,7 +36,9 @@ class FakeAuth {
 }
 
 function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 async function setUp() {
@@ -44,9 +46,9 @@ async function setUp() {
   mock.method(Math, 'random', () => 0);
   const auth = new FakeAuth();
   const { log, entries } = createLog();
-  const connections: FakeWebSocket[] = [];
-  const updates: SocketUpdate[] = [];
-  const liveChanges: boolean[] = [];
+  const connections: Array<FakeWebSocket> = [];
+  const updates: Array<SocketUpdate> = [];
+  const liveChanges: Array<boolean> = [];
   const socket = new LocationSocket(
     'location-001',
     'Synthetic Home',
@@ -97,7 +99,7 @@ describe('LocationSocket', () => {
     assert.deepEqual(liveChanges, [true]);
 
     connections[0].serverClose();
-    mock.timers.tick(2_000);
+    mock.timers.tick(2000);
     await flush();
     connections[1].open();
     connections[1].receive({ message: 'Subscribed' });
@@ -141,7 +143,7 @@ describe('LocationSocket', () => {
 
     connections[0].serverClose();
     assert.equal(socket.live, false);
-    mock.timers.tick(2_000);
+    mock.timers.tick(2000);
     await flush();
     assert.equal(connections.length, 2);
     assert.ok(!entries.some((e) => e.level === 'warn'));
@@ -151,7 +153,7 @@ describe('LocationSocket', () => {
     const { connections, entries } = await subscribed();
     connections[0].serverClose();
 
-    for (const delay of [1_000, 2_000, 4_000]) {
+    for (const delay of [1000, 2000, 4000]) {
       const count = connections.length;
       mock.timers.tick(delay - 1);
       await flush();
@@ -186,13 +188,13 @@ describe('LocationSocket', () => {
     };
 
     connections[0].serverClose();
-    await reconnectAfter(1_000);
+    await reconnectAfter(1000);
     connections.at(-1)!.serverClose();
-    await reconnectAfter(2_000);
+    await reconnectAfter(2000);
 
     mock.timers.tick(60_000);
     connections.at(-1)!.serverClose();
-    await reconnectAfter(1_000);
+    await reconnectAfter(1000);
   });
 
   it('pings to keep the connection open and renews the subscription when the token changes', async () => {
@@ -234,12 +236,12 @@ describe('LocationSocket', () => {
     auth.error = new AprilAireRequestError('fetch failed');
     connections[0].serverClose();
 
-    mock.timers.tick(2_000);
+    mock.timers.tick(2000);
     await flush();
     assert.equal(connections.length, 1);
 
     auth.error = undefined;
-    mock.timers.tick(3_000);
+    mock.timers.tick(3000);
     await flush();
     assert.equal(connections.length, 2);
   });
@@ -249,7 +251,7 @@ describe('LocationSocket', () => {
     auth.error = new AprilAireAuthError('bad password');
     connections[0].serverClose();
 
-    mock.timers.tick(2_000);
+    mock.timers.tick(2000);
     await flush();
     mock.timers.tick(10 * 60_000);
     await flush();

@@ -3,17 +3,14 @@ import { afterEach, describe, it, mock } from 'node:test';
 
 import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import type { DehumidifierSettings, DehumidifierStatus } from '../../src/aprilaire/types.js';
-import {
-  DehumidifierStore,
-  PENDING_WRITE_TIMEOUT_MS,
-  type SettingsWrite,
-} from '../../src/dehumidifierStore.js';
+import { DehumidifierStore, PENDING_WRITE_TIMEOUT_MS } from '../../src/dehumidifierStore.js';
+import type { SettingsWrite } from '../../src/dehumidifierStore.js';
 
 const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';
 const T9 = '2026-03-24T00:00:09.000Z';
 
-const stores: DehumidifierStore[] = [];
+const stores: Array<DehumidifierStore> = [];
 
 afterEach(() => {
   for (const store of stores.splice(0)) {
@@ -39,7 +36,9 @@ function status(overrides: Partial<DehumidifierStatus> = {}): DehumidifierStatus
 }
 
 function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 interface SentWrite {
@@ -50,8 +49,8 @@ interface SentWrite {
 
 /** A store whose writes reach a cloud the test answers by hand, one write at a time. */
 function setUp() {
-  const clock = { now: 1_000 };
-  const sent: SentWrite[] = [];
+  const clock = { now: 1000 };
+  const sent: Array<SentWrite> = [];
   const live = { value: false };
   let reads = 0;
   const store = new DehumidifierStore(
@@ -72,6 +71,16 @@ function setUp() {
   );
   stores.push(store);
   return { clock, live, sent, store, reads: () => reads };
+}
+
+/** A live update from the unit reporting only its humidity setpoint. */
+function reportSetpoint(store: DehumidifierStore, asOf: string, humiditySetpoint: number) {
+  return store.applyUpdate({
+    type: 'settings',
+    deviceId: 'dehum-001',
+    asOf,
+    settings: { humiditySetpoint },
+  });
 }
 
 describe('DehumidifierStore', () => {
@@ -152,14 +161,6 @@ describe('DehumidifierStore', () => {
   });
 
   describe('quick successive writes', () => {
-    const report = (store: DehumidifierStore, asOf: string, humiditySetpoint: number) =>
-      store.applyUpdate({
-        type: 'settings',
-        deviceId: 'dehum-001',
-        asOf,
-        settings: { humiditySetpoint },
-      });
-
     it('keeps showing the latest write while the unit reports one it replaced', () => {
       const { store } = setUp();
       void store.write('humiditySetpoint', 50);
@@ -170,7 +171,7 @@ describe('DehumidifierStore', () => {
         [T5, 50],
         [T9, 55],
       ] as const) {
-        assert.deepEqual(report(store, asOf, value).unapplied, []);
+        assert.deepEqual(reportSetpoint(store, asOf, value).unapplied, []);
         assert.equal(store.shown.target, 60);
       }
     });
@@ -179,7 +180,7 @@ describe('DehumidifierStore', () => {
       const { clock, store } = setUp();
       void store.write('humiditySetpoint', 50);
       void store.write('humiditySetpoint', 55);
-      report(store, T5, 50);
+      reportSetpoint(store, T5, 50);
 
       clock.now += PENDING_WRITE_TIMEOUT_MS;
       const change = store.applySnapshot({
@@ -196,9 +197,9 @@ describe('DehumidifierStore', () => {
       void store.write('humiditySetpoint', 52);
 
       store.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: T5, status: {} });
-      assert.deepEqual(report(store, T5, 45).unapplied, []);
+      assert.deepEqual(reportSetpoint(store, T5, 45).unapplied, []);
       assert.equal(store.shown.target, 52);
-      assert.deepEqual(report(store, T9, 52).unapplied, []);
+      assert.deepEqual(reportSetpoint(store, T9, 52).unapplied, []);
       assert.equal(store.shown.target, 52);
     });
   });
@@ -312,7 +313,7 @@ describe('DehumidifierStore', () => {
 
       mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
       assert.equal(reads(), 1);
-      mock.timers.tick(5_000);
+      mock.timers.tick(5000);
       assert.equal(reads(), 2);
     });
 
@@ -332,7 +333,7 @@ describe('DehumidifierStore', () => {
         asOf: T9,
         settings: { humiditySetpoint: 52 },
       });
-      mock.timers.tick(5_000);
+      mock.timers.tick(5000);
       assert.equal(reads(), 1, 'an update without the mode does not confirm the mode write');
 
       const again = store.write('mode', 'on');
@@ -438,15 +439,15 @@ describe('DehumidifierStore', () => {
 
   it('counts reads and push updates as fresh data, but not writes or offline events', () => {
     const { clock, store } = setUp();
-    assert.equal(store.lastUpdated, 1_000);
+    assert.equal(store.lastUpdated, 1000);
 
-    clock.now = 2_000;
+    clock.now = 2000;
     void store.write('mode', 'off');
     store.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: T5 });
-    assert.equal(store.lastUpdated, 1_000);
+    assert.equal(store.lastUpdated, 1000);
 
     store.applySnapshot({ settings: settings(), status: status() });
-    assert.equal(store.lastUpdated, 2_000);
+    assert.equal(store.lastUpdated, 2000);
   });
 
   it('merges push updates into only the fields they carry', () => {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 
-import { AprilAireClient, type TokenProvider } from '../../src/aprilaire/client.js';
+import { AprilAireClient } from '../../src/aprilaire/client.js';
+import type { TokenProvider } from '../../src/aprilaire/client.js';
 import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import { createLog } from './fakeHomebridge.js';
 import { settingsPayload, statusPayload } from './fixtures.js';
@@ -40,7 +41,7 @@ function setUp(
   options: { writeTimeoutMs?: number } = {},
 ) {
   const auth = new FakeAuth();
-  const requests: RecordedRequest[] = [];
+  const requests: Array<RecordedRequest> = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     requests.push({
       url: String(input),
@@ -174,23 +175,23 @@ describe('AprilAireClient', () => {
   it('fails a settings write that outlasts its deadline', async () => {
     const { client } = setUp(['hang'], { writeTimeoutMs: 20 });
     // AbortSignal.timeout does not keep Node running; Homebridge always does, so the test must too.
-    const keepAlive = setTimeout(() => undefined, 5_000);
+    const keepAlive = setTimeout(() => undefined, 5000);
     const started = Date.now();
     try {
       await assert.rejects(client.setHumiditySetpoint('dehum-001', 45), AprilAireRequestError);
     } finally {
       clearTimeout(keepAlive);
     }
-    assert.ok(Date.now() - started < 1_000);
+    assert.ok(Date.now() - started < 1000);
   });
 
   it('fails a settings write whose sign-in outlasts its deadline', async () => {
     const auth: TokenProvider = {
-      getIdToken: () => new Promise<string>(() => undefined),
+      getIdToken: () => new Promise<string>(() => {}),
       invalidate: () => undefined,
     };
     const client = new AprilAireClient(auth, {
-      fetch: (() => assert.fail('no request without a token')) as typeof fetch,
+      fetch: () => assert.fail('no request without a token'),
       writeTimeoutMs: 20,
     });
     await assert.rejects(client.setMode('dehum-001', 'on'), AprilAireRequestError);
@@ -260,7 +261,7 @@ describe('AprilAireClient', () => {
       [undefined, 60_000],
       ['soon', 60_000],
       ['30', 30_000],
-      ['0', 1_000],
+      ['0', 1000],
       ['9999', 5 * 60_000],
     ];
     for (const [retryAfter, cooldownMs] of cases) {

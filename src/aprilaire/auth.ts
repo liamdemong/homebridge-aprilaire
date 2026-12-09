@@ -1,9 +1,5 @@
-import {
-  AuthenticationDetails,
-  CognitoUser,
-  CognitoUserPool,
-  type CognitoUserSession,
-} from 'amazon-cognito-identity-js';
+import { AuthenticationDetails, CognitoUser, CognitoUserPool } from 'amazon-cognito-identity-js';
+import type { CognitoUserSession } from 'amazon-cognito-identity-js';
 
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, AprilAireRequestError, errorMessage } from './errors.js';
@@ -22,7 +18,7 @@ const CREDENTIAL_ERROR_CODES = new Set([
 ]);
 
 export interface AuthLogger {
-  debug(message: string, ...parameters: unknown[]): void;
+  debug(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface CognitoAuthOptions {
@@ -108,17 +104,17 @@ export class CognitoAuth implements TokenProvider {
         this.stale = false;
         this.log.debug('Refreshed AprilAire session');
         return this.session.getIdToken().getJwtToken();
-      } catch (err) {
-        this.log.debug('AprilAire session refresh failed, signing in again:', errorMessage(err));
+      } catch (error) {
+        this.log.debug('AprilAire session refresh failed, signing in again:', errorMessage(error));
       }
     }
     try {
       this.session = await withTimeout(this.signIn(), this.timeoutMs, 'AprilAire sign-in');
-    } catch (err) {
-      if (err instanceof AprilAireAuthError) {
-        this.reject(err);
+    } catch (error) {
+      if (error instanceof AprilAireAuthError) {
+        this.reject(error);
       }
-      throw err;
+      throw error;
     }
     this.stale = false;
     this.log.debug('Signed in to AprilAire');

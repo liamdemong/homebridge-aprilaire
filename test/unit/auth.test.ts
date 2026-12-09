@@ -31,7 +31,7 @@ class ScriptedAuth extends CognitoAuth {
     if (next instanceof Error) {
       return Promise.reject(next);
     }
-    return next === 'hang' ? new Promise(() => undefined) : Promise.resolve(next);
+    return next === 'hang' ? new Promise(() => {}) : Promise.resolve(next);
   }
 }
 
@@ -49,7 +49,7 @@ describe('CognitoAuth', () => {
 
   it('shares one sign-in between concurrent requests and reuses the token', async () => {
     const auth = new ScriptedAuth('you@example.com', 'secret', createLog().log, {
-      timeoutMs: 1_000,
+      timeoutMs: 1000,
     });
     auth.signIns = [session('jwt-1')];
 
@@ -58,7 +58,7 @@ describe('CognitoAuth', () => {
   });
 
   it('never signs in again after the credentials are rejected, and reports it once', async () => {
-    const rejections: AprilAireAuthError[] = [];
+    const rejections: Array<AprilAireAuthError> = [];
     const auth = new ScriptedAuth('you@example.com', 'wrong', createLog().log, {
       onRejected: (err) => rejections.push(err),
     });
@@ -74,7 +74,7 @@ describe('CognitoAuth', () => {
   });
 
   it('keeps signing in after failures that are not about the credentials', async () => {
-    const rejections: AprilAireAuthError[] = [];
+    const rejections: Array<AprilAireAuthError> = [];
     const auth = new ScriptedAuth('you@example.com', 'secret', createLog().log, {
       onRejected: (err) => rejections.push(err),
     });

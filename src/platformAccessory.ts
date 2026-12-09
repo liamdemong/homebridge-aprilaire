@@ -9,21 +9,17 @@ import type {
 
 import type { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
-import {
-  HUMIDITY_SETPOINT_MAX,
-  HUMIDITY_SETPOINT_MIN,
-  type DeviceInfo,
-  type DeviceRef,
-  type DeviceUpdate,
-} from './aprilaire/types.js';
-import { capabilities, reported, type Capabilities, type Reported } from './dehumidifierState.js';
-import {
-  DehumidifierStore,
-  type DehumidifierSnapshot,
-  type FieldValues,
-  type PendingField,
-  type ShownState,
-  type StateChange,
+import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './aprilaire/types.js';
+import type { DeviceInfo, DeviceRef, DeviceUpdate } from './aprilaire/types.js';
+import { capabilities, reported } from './dehumidifierState.js';
+import type { Capabilities, Reported } from './dehumidifierState.js';
+import { DehumidifierStore } from './dehumidifierStore.js';
+import type {
+  DehumidifierSnapshot,
+  FieldValues,
+  PendingField,
+  ShownState,
+  StateChange,
 } from './dehumidifierStore.js';
 import type { LocationFreshness } from './locationFreshness.js';
 
@@ -40,6 +36,21 @@ export interface DehumidifierContext {
   access: string;
   model: string;
   firmwareRev: string;
+}
+
+/** What an earlier run cached. It can come from any plugin version, so each field is checked before use. */
+interface CachedContext {
+  displayName?: unknown;
+  model?: unknown;
+  firmwareRev?: unknown;
+}
+
+function readCachedContext(device: unknown): CachedContext {
+  return typeof device === 'object' && device !== null ? device : {};
+}
+
+function cachedText(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
 }
 
 /** A full read of one device during discovery. Model information is optional. */
@@ -63,6 +74,7 @@ export function dehumidifierName(device: DeviceRef): string {
 }
 
 function sameCapabilities(a: Capabilities, b: Capabilities): boolean {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `a` is a Capabilities built from the unit's reports, so its keys are Capabilities'.
   return (Object.keys(a) as Array<keyof Capabilities>).every((key) => a[key] === b[key]);
 }
 
@@ -129,14 +141,14 @@ export class AprilAireDehumidifierAccessory {
   ) {
     const { Characteristic, Service } = host;
     this.log = host.log;
-    const cached = accessory.context.device as Partial<DehumidifierContext> | undefined;
+    const cached = readCachedContext(accessory.context.device);
     this.device = {
       deviceId: device.deviceId,
       locationId: device.locationId,
-      displayName: cached?.displayName ?? dehumidifierName(device),
+      displayName: cachedText(cached.displayName) ?? dehumidifierName(device),
       access: device.access,
-      model: reading.info?.model || cached?.model || '',
-      firmwareRev: reading.info?.firmwareRev || cached?.firmwareRev || '',
+      model: reading.info?.model || cachedText(cached.model) || '',
+      firmwareRev: reading.info?.firmwareRev || cachedText(cached.firmwareRev) || '',
     };
     accessory.context.device = this.device;
     this.freshness = host.freshness(this.device.locationId);
@@ -149,8 +161,10 @@ export class AprilAireDehumidifierAccessory {
       isLive: () => this.freshness.live,
     });
 
-    this.accessory
-      .getService(Service.AccessoryInformation)!
+    const information =
+      this.accessory.getService(Service.AccessoryInformation) ||
+      this.accessory.addService(Service.AccessoryInformation);
+    information
       .setCharacteristic(Characteristic.Manufacturer, 'AprilAire')
       .setCharacteristic(Characteristic.Model, this.device.model || 'Dehumidifier')
       .setCharacteristic(Characteristic.SerialNumber, this.device.deviceId)
@@ -243,19 +257,19 @@ export class AprilAireDehumidifierAccessory {
         this.pollFailing = false;
         this.log.info(`${this.device.displayName}: reconnected to AprilAire`);
       }
-    } catch (err) {
-      if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
+    } catch (error) {
+      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
         // The cloud layer reports these itself, and refuses requests until they are resolved.
-        this.log.debug(`${this.device.displayName}: skipped a read: ${errorMessage(err)}`);
+        this.log.debug(`${this.device.displayName}: skipped a read: ${errorMessage(error)}`);
         return;
       }
       if (!this.pollFailing) {
         this.pollFailing = true;
         this.log.warn(
-          `${this.device.displayName}: could not read state from AprilAire: ${errorMessage(err)}`,
+          `${this.device.displayName}: could not read state from AprilAire: ${errorMessage(error)}`,
         );
       } else {
-        this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(err)}`);
+        this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(error)}`);
       }
       this.pushCharacteristics();
     }
@@ -520,10 +534,10 @@ export class AprilAireDehumidifierAccessory {
     this.pushCharacteristics();
     try {
       await accepted;
-    } catch (err) {
+    } catch (error) {
       this.pushCharacteristics();
-      const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`;
-      if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
+      const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(error)}`;
+      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
         // The cloud layer already reported these, once.
         this.log.debug(message);
       } else {

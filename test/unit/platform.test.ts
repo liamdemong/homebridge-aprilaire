@@ -8,7 +8,8 @@ import {
   AprilAireRateLimitError,
   AprilAireRequestError,
 } from '../../src/aprilaire/errors.js';
-import { AprilAirePlatform, type AprilAireConfig } from '../../src/platform.js';
+import { AprilAirePlatform } from '../../src/platform.js';
+import type { AprilAireConfig } from '../../src/platform.js';
 import {
   createApi,
   createLog,
@@ -20,7 +21,7 @@ import {
 
 const { Characteristic, Service, Perms, HAPStatus } = hap;
 
-const platforms: AprilAirePlatform[] = [];
+const platforms: Array<AprilAirePlatform> = [];
 
 afterEach(() => {
   for (const platform of platforms.splice(0)) {
@@ -39,7 +40,7 @@ const config: AprilAireConfig = {
 function setUp(client = new FakeClient(), platformConfig: AprilAireConfig = config) {
   const { log, entries } = createLog();
   const { api, registered, unregistered } = createApi();
-  const sockets: FakeLiveUpdates[] = [];
+  const sockets: Array<FakeLiveUpdates> = [];
   const platform = new AprilAirePlatform(
     log,
     platformConfig,
@@ -70,7 +71,9 @@ function info(accessory: PlatformAccessory, type: typeof Characteristic.Model) {
 
 /** Lets awaited fake reads finish after a mocked timer fires. */
 function settle() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 describe('AprilAirePlatform', () => {
@@ -305,7 +308,9 @@ describe('AprilAirePlatform', () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     const client = new FakeClient();
     let release!: () => void;
-    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    client.hierarchyGate = new Promise((resolve) => {
+      release = resolve;
+    });
     const { platform } = setUp(client);
 
     const first = platform.discoverDevices();
@@ -315,7 +320,7 @@ describe('AprilAirePlatform', () => {
     client.hierarchyGate = undefined;
     assert.equal(client.hierarchyReads, 1);
 
-    mock.timers.tick(5_000);
+    mock.timers.tick(5000);
     await settle();
     assert.equal(client.hierarchyReads, 2);
   });
@@ -323,7 +328,9 @@ describe('AprilAirePlatform', () => {
   it('does not add accessories after being stopped during a discovery', async () => {
     const client = new FakeClient();
     let release!: () => void;
-    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    client.hierarchyGate = new Promise((resolve) => {
+      release = resolve;
+    });
     const { platform, registered, sockets } = setUp(client);
 
     const discovery = platform.discoverDevices();
@@ -498,7 +505,7 @@ describe('AprilAirePlatform', () => {
     client.settings.set('dehum-003', client.settings.get('dehum-001'));
 
     sockets[0].listener.onUpdates([{ type: 'refresh' }, { type: 'refresh' }]);
-    mock.timers.tick(5_000);
+    mock.timers.tick(5000);
     await settle();
 
     assert.deepEqual(

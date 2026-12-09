@@ -1,13 +1,14 @@
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, errorMessage } from './errors.js';
 import { parseSocketFrame } from './parse.js';
-import { SOCKET_URL, type SocketUpdate } from './types.js';
+import { SOCKET_URL } from './types.js';
+import type { SocketUpdate } from './types.js';
 
 /** The server closes sockets that send nothing for 10 minutes. */
 const PING_INTERVAL_MS = 290_000;
 const PONG_TIMEOUT_MS = 10_000;
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
-const RECONNECT_MIN_MS = 1_000;
+const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 5 * 60_000;
 /** Backoff resets only after a connection has stayed up this long, so a server that accepts then drops is not hammered. */
 const STABLE_CONNECTION_MS = 60_000;
@@ -25,13 +26,13 @@ export interface WebSocketLike {
 }
 
 export interface SocketLogger {
-  info(message: string, ...parameters: unknown[]): void;
-  warn(message: string, ...parameters: unknown[]): void;
-  debug(message: string, ...parameters: unknown[]): void;
+  info(message: string, ...parameters: Array<unknown>): void;
+  warn(message: string, ...parameters: Array<unknown>): void;
+  debug(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface LocationSocketListener {
-  onUpdates(updates: SocketUpdate[]): void;
+  onUpdates(updates: Array<SocketUpdate>): void;
   /** Called when the subscription is acknowledged, and when it is lost or the socket is stopped. */
   onLiveChange(live: boolean): void;
 }
@@ -107,8 +108,8 @@ export class LocationSocket {
     let ws: WebSocketLike;
     try {
       ws = this.connectSocket(this.url);
-    } catch (err) {
-      this.disconnected(errorMessage(err));
+    } catch (error) {
+      this.disconnected(errorMessage(error));
       return;
     }
     this.ws = ws;
@@ -148,15 +149,15 @@ export class LocationSocket {
   private async currentToken(): Promise<string | undefined> {
     try {
       return await this.auth.getIdToken();
-    } catch (err) {
-      if (err instanceof AprilAireAuthError) {
+    } catch (error) {
+      if (error instanceof AprilAireAuthError) {
         this.stop();
       } else if (!this.stopped) {
         const ws = this.ws;
         if (ws) {
-          this.drop(ws, errorMessage(err));
+          this.drop(ws, errorMessage(error));
         } else {
-          this.disconnected(errorMessage(err));
+          this.disconnected(errorMessage(error));
         }
       }
       return undefined;
@@ -274,7 +275,7 @@ export class LocationSocket {
       );
     }
 
-    const delayMs = this.reconnectDelayMs + Math.random() * 1_000;
+    const delayMs = this.reconnectDelayMs + Math.random() * 1000;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, RECONNECT_MAX_MS);
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => void this.connect(), delayMs);

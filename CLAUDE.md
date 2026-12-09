@@ -7,7 +7,7 @@ Homebridge plugin exposing AprilAire Healthy Air Wi-Fi dehumidifiers to HomeKit 
 ## Commands
 
 ```shell
-npm run lint           # eslint, --max-warnings=0
+npm run lint           # oxlint with @cloudflare/oxlint-config (type-aware), --max-warnings=0
 npm run format:check   # prettier (CI checks this)
 npm test               # compiles src + test/unit to dist-test/, runs node --test
 npm run build          # tsc to dist/

@@ -5,7 +5,8 @@ import type {
   DehumidifierStatusUpdate,
   DeviceUpdate,
 } from './aprilaire/types.js';
-import { activity, type Activity, currentHumidity, targetHumidity } from './dehumidifierState.js';
+import { activity, currentHumidity, targetHumidity } from './dehumidifierState.js';
+import type { Activity } from './dehumidifierState.js';
 
 export interface DehumidifierSnapshot {
   settings: DehumidifierSettings;
@@ -15,7 +16,7 @@ export interface DehumidifierSnapshot {
 /** The settings HomeKit can write. */
 export type PendingField = 'mode' | 'humiditySetpoint';
 
-const PENDING_FIELDS: readonly PendingField[] = ['mode', 'humiditySetpoint'];
+const PENDING_FIELDS: ReadonlyArray<PendingField> = ['mode', 'humiditySetpoint'];
 
 export interface FieldValues {
   mode: 'on' | 'off';
@@ -30,9 +31,9 @@ export type SettingsWrite = {
 /** How long a written value is shown without the unit confirming it. */
 export const PENDING_WRITE_TIMEOUT_MS = 30_000;
 /** Without live updates, read once soon after a write and once after the deadline. */
-const CONFIRM_DELAYS_MS = [6_000, PENDING_WRITE_TIMEOUT_MS + 1_000];
+const CONFIRM_DELAYS_MS = [6000, PENDING_WRITE_TIMEOUT_MS + 1000];
 /** With live updates the unit's own report confirms a write, so only read if it has not arrived by the deadline. */
-const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1_000];
+const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1000];
 
 /** What HomeKit shows for the dehumidifier, in plain terms. Unconfirmed HomeKit writes are already applied. */
 export interface ShownState {
@@ -46,7 +47,7 @@ export interface ShownState {
 
 export interface StateChange {
   /** HomeKit writes that a newer report or the deadline showed the unit did not apply. */
-  unapplied: PendingField[];
+  unapplied: Array<PendingField>;
   /** What the unit's report changed in `ShownState`, new values only. Never includes HomeKit's own writes. */
   observed: Partial<ShownState>;
   /** Set when the unit went offline or came back. */
@@ -109,9 +110,10 @@ function merge<T extends { asOf: string }>(
 /** The fields of `after` that differ from `before`, new values only. */
 function changes(before: ShownState, after: ShownState): Partial<ShownState> {
   const changed: Partial<ShownState> = {};
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `after` is a ShownState this module built, so its keys are ShownState's.
   for (const key of Object.keys(after) as Array<keyof ShownState>) {
     if (after[key] !== undefined && after[key] !== before[key]) {
-      (changed as Record<string, unknown>)[key] = after[key];
+      Object.assign(changed, { [key]: after[key] });
     }
   }
   return changed;
@@ -134,7 +136,7 @@ export class DehumidifierStore {
   private readonly pending = new Map<PendingField, PendingWrite>();
   /** Per field, the write being sent; the next one waits so the cloud receives them in order. */
   private readonly sending = new Map<PendingField, Promise<void>>();
-  private confirmTimers: NodeJS.Timeout[] = [];
+  private confirmTimers: Array<NodeJS.Timeout> = [];
   private disposed = false;
   private updatedAt: number;
   private offlineSince?: string;
@@ -187,7 +189,7 @@ export class DehumidifierStore {
       case 'settings':
         return this.update(
           merge(this.reported, update.asOf, update.settings),
-          Object.keys(update.settings) as PendingField[],
+          PENDING_FIELDS.filter((field) => field in update.settings),
           undefined,
         );
       case 'status':
@@ -217,6 +219,7 @@ export class DehumidifierStore {
     this.pending.set(field, write);
     this.settings = { ...this.settings, [field]: value };
 
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- K ties field to value, but TypeScript cannot see that through the union.
     const send = async () => this.options.send({ field, value } as SettingsWrite);
     const earlier = this.sending.get(field);
     const run = earlier ? earlier.then(send) : send();
@@ -233,9 +236,9 @@ export class DehumidifierStore {
 
     return run.then(
       () => this.scheduleConfirm(),
-      (err: unknown) => {
+      (error: unknown) => {
         this.fail(field, write);
-        throw err;
+        throw error;
       },
     );
   }
@@ -265,7 +268,7 @@ export class DehumidifierStore {
 
   private update(
     settings: DehumidifierSettings | undefined,
-    observed: readonly PendingField[],
+    observed: ReadonlyArray<PendingField>,
     status: DehumidifierStatus | undefined,
   ): StateChange {
     const before = this.shown;
@@ -297,10 +300,10 @@ export class DehumidifierStore {
    * The unit applies writes in turn, so until the deadline a report of a replaced write does not refute the latest one.
    * Likewise, after a change back to an earlier value, the old report that already shows it does not confirm it.
    */
-  private reconcile(observed: readonly PendingField[]): PendingField[] {
+  private reconcile(observed: ReadonlyArray<PendingField>): Array<PendingField> {
     const now = this.now();
     const settings: DehumidifierSettings = { ...this.reported };
-    const unapplied: PendingField[] = [];
+    const unapplied: Array<PendingField> = [];
     for (const [field, write] of this.pending) {
       const reported = this.reported[field];
       const replaced = replacedValues(write);
@@ -318,7 +321,7 @@ export class DehumidifierStore {
         this.pending.delete(field);
         continue;
       }
-      (settings as Record<PendingField, unknown>)[field] = write.value;
+      Object.assign(settings, { [field]: write.value });
     }
     this.settings = settings;
     if (this.pending.size === 0) {

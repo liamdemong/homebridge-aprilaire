@@ -8,15 +8,13 @@ import {
   parseDeviceInfo,
   parseHierarchy,
 } from './parse.js';
-import {
-  DEVICE_API_BASE,
-  HUMIDITY_SETPOINT_MAX,
-  HUMIDITY_SETPOINT_MIN,
-  type DehumidifierSettings,
-  type DehumidifierSettingsPatch,
-  type DehumidifierStatus,
-  type DeviceInfo,
-  type Hierarchy,
+import { DEVICE_API_BASE, HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './types.js';
+import type {
+  DehumidifierSettings,
+  DehumidifierSettingsPatch,
+  DehumidifierStatus,
+  DeviceInfo,
+  Hierarchy,
 } from './types.js';
 
 export interface TokenProvider {
@@ -26,7 +24,7 @@ export interface TokenProvider {
 }
 
 const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
-const MIN_RATE_LIMIT_RETRY_MS = 1_000;
+const MIN_RATE_LIMIT_RETRY_MS = 1000;
 const MAX_RATE_LIMIT_RETRY_MS = 5 * 60_000;
 
 /** How long to wait after HTTP 429. Honors Retry-After, otherwise 60 seconds, and never longer than 5 minutes. */
@@ -53,7 +51,7 @@ async function discardBody(response: Response): Promise<void> {
 }
 
 export interface ClientLogger {
-  warn(message: string, ...parameters: unknown[]): void;
+  warn(message: string, ...parameters: Array<unknown>): void;
 }
 
 export interface AprilAireClientOptions {
@@ -70,6 +68,13 @@ export interface AprilAireClientOptions {
    */
   writeTimeoutMs?: number;
 }
+
+/** A type alias, not an interface, so it stays assignable to fetch's HeadersInit. */
+type RequestHeaders = {
+  Accept: string;
+  Authorization: string;
+  'Content-Type'?: string;
+};
 
 interface RequestOptions {
   body?: unknown;
@@ -101,8 +106,8 @@ export class AprilAireClient {
     this.baseUrl = options.baseUrl ?? DEVICE_API_BASE;
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxAttempts = options.maxAttempts ?? 3;
-    this.retryDelayMs = options.retryDelayMs ?? 1_000;
-    this.writeTimeoutMs = options.writeTimeoutMs ?? 8_000;
+    this.retryDelayMs = options.retryDelayMs ?? 1000;
+    this.writeTimeoutMs = options.writeTimeoutMs ?? 8000;
   }
 
   /** How long until requests are allowed again after HTTP 429; 0 when they are allowed now. */
@@ -176,27 +181,30 @@ export class AprilAireClient {
         ? tokenPromise
         : withTimeout(tokenPromise, Math.max(0, remainingMs()), `${method} ${path} sign-in`));
 
+      const headers: RequestHeaders = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
       let response: Response;
       try {
         response = await this.fetch(url, {
           method,
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${token}`,
-            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          },
+          headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(0, Math.min(this.timeoutMs, remainingMs()))),
         });
-      } catch (err) {
+      } catch (error) {
         if (attempt < maxAttempts) {
           await sleep(this.retryDelayMs * attempt);
           continue;
         }
         throw new AprilAireRequestError(
-          `${method} ${path} failed after ${attempt} ${attempt === 1 ? 'attempt' : 'attempts'}: ${errorMessage(err)}`,
+          `${method} ${path} failed after ${attempt} ${attempt === 1 ? 'attempt' : 'attempts'}: ${errorMessage(error)}`,
           undefined,
-          { cause: err },
+          { cause: error },
         );
       }
 
@@ -250,11 +258,11 @@ export class AprilAireClient {
       }
       try {
         return JSON.parse(text);
-      } catch (err) {
+      } catch (error) {
         throw new AprilAireRequestError(
           `${method} ${path} returned a response that is not JSON`,
           response.status,
-          { cause: err },
+          { cause: error },
         );
       }
     }

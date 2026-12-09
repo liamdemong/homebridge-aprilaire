@@ -1,10 +1,6 @@
 /** What the unit's reported values mean, independent of HomeKit and of pending writes. */
-import {
-  HUMIDITY_SETPOINT_MAX,
-  HUMIDITY_SETPOINT_MIN,
-  type DehumidifierSettings,
-  type DehumidifierStatus,
-} from './aprilaire/types.js';
+import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './aprilaire/types.js';
+import type { DehumidifierSettings, DehumidifierStatus } from './aprilaire/types.js';
 import type { ShownState } from './dehumidifierStore.js';
 
 export type Activity = 'inactive' | 'idle' | 'dehumidifying';

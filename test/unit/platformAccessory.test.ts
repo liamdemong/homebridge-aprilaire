@@ -13,7 +13,7 @@ import { createAccessoryHost, createPlatformAccessory, FakeClient, hap } from '.
 
 const { Characteristic, Service, HAPStatus, Perms } = hap;
 
-const handlers: AprilAireDehumidifierAccessory[] = [];
+const handlers: Array<AprilAireDehumidifierAccessory> = [];
 
 afterEach(() => {
   for (const handler of handlers.splice(0)) {
@@ -116,6 +116,22 @@ describe('AprilAireDehumidifierAccessory', () => {
     const info = accessory.getService(Service.AccessoryInformation)!;
     assert.equal(info.getCharacteristic(Characteristic.Model).value, 'E100W');
     assert.equal(info.getCharacteristic(Characteristic.SerialNumber).value, 'dehum-001');
+  });
+
+  it('ignores cached names that are not text', () => {
+    const host = createAccessoryHost();
+    const accessory = createPlatformAccessory('Basement Dehumidifier', 'dehum-001');
+    accessory.context.device = { displayName: 42, model: { name: 'E100W' }, firmwareRev: null };
+    handlers.push(
+      new AprilAireDehumidifierAccessory(host.platform, accessory, new FakeClient(), device(), {
+        settings: settings(),
+        status: status(),
+      }),
+    );
+
+    assert.equal(accessory.context.device.displayName, 'Basement Dehumidifier');
+    assert.equal(accessory.context.device.model, '');
+    assert.equal(accessory.context.device.firmwareRev, '');
   });
 
   it('turns the unit off and keeps the new state until the unit reports back', async () => {
@@ -441,8 +457,10 @@ describe('AprilAireDehumidifierAccessory', () => {
     await active.handleSetRequest(Characteristic.Active.INACTIVE);
     mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
     assert.deepEqual(client.reads, [], 'live updates get until the deadline to confirm it');
-    mock.timers.tick(5_000);
-    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(5000);
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     assert.deepEqual(client.reads, ['dehum-001']);
     assert.equal(active.value, Characteristic.Active.INACTIVE);
   });

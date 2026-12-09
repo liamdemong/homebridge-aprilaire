@@ -39,10 +39,10 @@ export interface LogEntry {
 }
 
 export function createLog() {
-  const entries: LogEntry[] = [];
+  const entries: Array<LogEntry> = [];
   const record =
     (level: string) =>
-    (message: string, ...parameters: unknown[]) => {
+    (message: string, ...parameters: Array<unknown>) => {
       entries.push({ level, message: [message, ...parameters].join(' ') });
     };
   const log = Object.assign(record('info'), {
@@ -52,15 +52,15 @@ export function createLog() {
     warn: record('warn'),
     error: record('error'),
     debug: record('debug'),
-    log: (level: string, message: string, ...parameters: unknown[]) =>
+    log: (level: string, message: string, ...parameters: Array<unknown>) =>
       record(level)(message, ...parameters),
   });
   return { log: log as unknown as Logging, entries };
 }
 
 export function createApi() {
-  const registered: PlatformAccessory[] = [];
-  const unregistered: PlatformAccessory[] = [];
+  const registered: Array<PlatformAccessory> = [];
+  const unregistered: Array<PlatformAccessory> = [];
   const api = {
     hap,
     platformAccessory: FakePlatformAccessory,
@@ -68,14 +68,14 @@ export function createApi() {
     registerPlatformAccessories: (
       _plugin: string,
       _platform: string,
-      accessories: PlatformAccessory[],
+      accessories: Array<PlatformAccessory>,
     ) => {
       registered.push(...accessories);
     },
     unregisterPlatformAccessories: (
       _plugin: string,
       _platform: string,
-      accessories: PlatformAccessory[],
+      accessories: Array<PlatformAccessory>,
     ) => {
       unregistered.push(...accessories);
     },
@@ -127,9 +127,12 @@ export class FakeLiveUpdates implements LiveUpdates {
   }
 }
 
+/** The events `WebSocketLike` listeners receive; `open` carries none. */
+type SocketEvent = { data: unknown } | { code: number; reason: string } | { message?: unknown };
+
 /** A WebSocket the test drives by hand: `open()`, `receive()`, and `serverClose()` play the server's part. */
 export class FakeWebSocket implements WebSocketLike {
-  readonly sent: unknown[] = [];
+  readonly sent: Array<unknown> = [];
   closed = false;
   private readonly listeners = new Map<string, Array<(event: never) => void>>();
 
@@ -157,7 +160,7 @@ export class FakeWebSocket implements WebSocketLike {
     this.emit('close', { code, reason });
   }
 
-  private emit(type: string, event: object): void {
+  private emit(type: string, event: SocketEvent): void {
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event as never);
     }
@@ -198,9 +201,9 @@ export class FakeClient implements PlatformClient {
   private authReported = false;
   writes: Array<[string, string, unknown]> = [];
   /** Device IDs whose status was read, i.e. polls and full discovery reads. */
-  reads: string[] = [];
-  settingsReads: string[] = [];
-  infoReads: string[] = [];
+  reads: Array<string> = [];
+  settingsReads: Array<string> = [];
+  infoReads: Array<string> = [];
   hierarchyReads = 0;
   /** When set, `getHierarchy` waits for it, so a test can act while discovery is in progress. */
   hierarchyGate?: Promise<void>;

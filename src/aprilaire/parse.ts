@@ -23,7 +23,7 @@ function asObject(value: unknown): Json {
   return isObject(value) ? value : {};
 }
 
-function asArray(value: unknown): unknown[] {
+function asArray(value: unknown): Array<unknown> {
   return Array.isArray(value) ? value : [];
 }
 
@@ -50,7 +50,7 @@ export function parseHierarchy(data: unknown): Hierarchy {
   if (!Array.isArray(locations)) {
     throw new AprilAireRequestError('AprilAire returned a device list in an unexpected format');
   }
-  const devices: DeviceRef[] = [];
+  const devices: Array<DeviceRef> = [];
   for (const location of locations.map(asObject)) {
     for (const room of asArray(location.rooms).map(asObject)) {
       for (const device of asArray(room.devices).map(asObject)) {
@@ -120,7 +120,7 @@ function parseFilterService(data: unknown): FilterService | undefined {
   return { needsService: data.needsService, remaining: asNumber(data.remaining) };
 }
 
-function parseHumiditySensors(data: unknown): HumiditySensor[] {
+function parseHumiditySensors(data: unknown): Array<HumiditySensor> {
   return asArray(data)
     .map(parseHumiditySensor)
     .filter((sensor): sensor is HumiditySensor => sensor !== undefined);
@@ -228,14 +228,14 @@ export function parseSocketFrame(text: string): SocketFrame {
     if (data.message === 'Subscribed') {
       return { kind: 'subscribed' };
     }
-    data = [data];
   }
-  if (!Array.isArray(data)) {
+  const items = isObject(data) ? [data] : data;
+  if (!Array.isArray(items)) {
     return { kind: 'invalid' };
   }
   return {
     kind: 'updates',
-    updates: data
+    updates: items
       .map(parseSocketUpdate)
       .filter((update): update is SocketUpdate => update !== undefined),
   };
