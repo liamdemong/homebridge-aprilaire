@@ -27,7 +27,6 @@ export default defineConfig({
     'quality/no-object-parameters': 'off',
     'quality/no-unknown-returns': 'off',
     'quality/no-unsafe-dictionary-type': 'off',
-    'typescript/no-floating-promises': 'off',
     'typescript/no-non-null-assertion': 'off',
     'typescript/no-unnecessary-type-assertion': 'off',
     'typescript/no-unsafe-type-assertion': 'off',
@@ -36,9 +35,18 @@ export default defineConfig({
   },
   overrides: [
     {
-      // Temporarily off: the inherited TypeScript override re-enables it.
-      files: ['**/*.ts'],
-      rules: { 'typescript/no-floating-promises': 'off' },
+      // node:test tracks the promises its suite and test functions return.
+      files: ['test/**/*.ts'],
+      rules: {
+        'typescript/no-floating-promises': [
+          'error',
+          {
+            allowForKnownSafeCalls: [
+              { from: 'package', package: 'node:test', name: ['describe', 'it', 'suite', 'test'] },
+            ],
+          },
+        ],
+      },
     },
   ],
 });
