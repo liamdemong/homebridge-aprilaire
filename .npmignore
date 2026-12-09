@@ -8,8 +8,8 @@ tsconfig.test.json
 # gitHub actions
 .github
 
-# eslint
-eslint.config.js
+# oxlint
+oxlint.config.ts
 
 # typescript
 tsconfig.json

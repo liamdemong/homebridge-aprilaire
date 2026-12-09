@@ -1,0 +1,4 @@
+// Lets Oxlint's type-aware rules find the test project's types.
+{
+  "extends": "../tsconfig.test.json"
+}

@@ -15,5 +15,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["eslint.config.js", "src"]
+  "include": ["src"]
 }

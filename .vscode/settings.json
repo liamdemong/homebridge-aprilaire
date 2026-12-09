@@ -1,8 +1,7 @@
 {
   "files.eol": "\n",
   "editor.codeActionsOnSave": {
-    "source.fixAll.eslint": "explicit"
+    "source.fixAll.oxc": "explicit"
   },
-  "editor.rulers": [100],
-  "eslint.enable": true
+  "editor.rulers": [100]
 }
