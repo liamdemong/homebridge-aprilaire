@@ -7,7 +7,6 @@ export default defineConfig({
   ignorePatterns: [...cloudflare.ignorePatterns, 'dist/**', 'dist-test/**'],
   rules: {
     // Carried over from the ESLint config.
-    eqeqeq: ['error', 'smart'],
     'typescript/dot-notation': 'error',
     'no-use-before-define': ['error', { classes: false, enums: false }],
     'no-unused-vars': [
