@@ -73,6 +73,16 @@ function setUp() {
   return { clock, live, sent, store, reads: () => reads };
 }
 
+/** A live update from the unit reporting only its humidity setpoint. */
+function reportSetpoint(store: DehumidifierStore, asOf: string, humiditySetpoint: number) {
+  return store.applyUpdate({
+    type: 'settings',
+    deviceId: 'dehum-001',
+    asOf,
+    settings: { humiditySetpoint },
+  });
+}
+
 describe('DehumidifierStore', () => {
   it('shows a written value until a newer report confirms it', async () => {
     const { sent, store } = setUp();
@@ -151,14 +161,6 @@ describe('DehumidifierStore', () => {
   });
 
   describe('quick successive writes', () => {
-    const report = (store: DehumidifierStore, asOf: string, humiditySetpoint: number) =>
-      store.applyUpdate({
-        type: 'settings',
-        deviceId: 'dehum-001',
-        asOf,
-        settings: { humiditySetpoint },
-      });
-
     it('keeps showing the latest write while the unit reports one it replaced', () => {
       const { store } = setUp();
       void store.write('humiditySetpoint', 50);
@@ -169,7 +171,7 @@ describe('DehumidifierStore', () => {
         [T5, 50],
         [T9, 55],
       ] as const) {
-        assert.deepEqual(report(store, asOf, value).unapplied, []);
+        assert.deepEqual(reportSetpoint(store, asOf, value).unapplied, []);
         assert.equal(store.shown.target, 60);
       }
     });
@@ -178,7 +180,7 @@ describe('DehumidifierStore', () => {
       const { clock, store } = setUp();
       void store.write('humiditySetpoint', 50);
       void store.write('humiditySetpoint', 55);
-      report(store, T5, 50);
+      reportSetpoint(store, T5, 50);
 
       clock.now += PENDING_WRITE_TIMEOUT_MS;
       const change = store.applySnapshot({
@@ -195,9 +197,9 @@ describe('DehumidifierStore', () => {
       void store.write('humiditySetpoint', 52);
 
       store.applyUpdate({ type: 'status', deviceId: 'dehum-001', asOf: T5, status: {} });
-      assert.deepEqual(report(store, T5, 45).unapplied, []);
+      assert.deepEqual(reportSetpoint(store, T5, 45).unapplied, []);
       assert.equal(store.shown.target, 52);
-      assert.deepEqual(report(store, T9, 52).unapplied, []);
+      assert.deepEqual(reportSetpoint(store, T9, 52).unapplied, []);
       assert.equal(store.shown.target, 52);
     });
   });

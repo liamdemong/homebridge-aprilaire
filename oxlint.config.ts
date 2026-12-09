@@ -27,7 +27,6 @@ export default defineConfig({
     'quality/no-object-parameters': 'off',
     'quality/no-unknown-returns': 'off',
     'quality/no-unsafe-dictionary-type': 'off',
-    'unicorn/consistent-function-scoping': 'off',
     'typescript/no-unsafe-type-assertion': 'off',
   },
   overrides: [
