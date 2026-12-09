@@ -71,7 +71,9 @@ function info(accessory: PlatformAccessory, type: typeof Characteristic.Model) {
 
 /** Lets awaited fake reads finish after a mocked timer fires. */
 function settle() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 describe('AprilAirePlatform', () => {
@@ -306,7 +308,9 @@ describe('AprilAirePlatform', () => {
     mock.timers.enable({ apis: ['setTimeout'] });
     const client = new FakeClient();
     let release!: () => void;
-    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    client.hierarchyGate = new Promise((resolve) => {
+      release = resolve;
+    });
     const { platform } = setUp(client);
 
     const first = platform.discoverDevices();
@@ -324,7 +328,9 @@ describe('AprilAirePlatform', () => {
   it('does not add accessories after being stopped during a discovery', async () => {
     const client = new FakeClient();
     let release!: () => void;
-    client.hierarchyGate = new Promise((resolve) => (release = resolve));
+    client.hierarchyGate = new Promise((resolve) => {
+      release = resolve;
+    });
     const { platform, registered, sockets } = setUp(client);
 
     const discovery = platform.discoverDevices();

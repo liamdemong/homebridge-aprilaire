@@ -31,7 +31,7 @@ class ScriptedAuth extends CognitoAuth {
     if (next instanceof Error) {
       return Promise.reject(next);
     }
-    return next === 'hang' ? new Promise(() => undefined) : Promise.resolve(next);
+    return next === 'hang' ? new Promise(() => {}) : Promise.resolve(next);
   }
 }
 

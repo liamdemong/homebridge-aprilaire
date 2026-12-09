@@ -36,7 +36,9 @@ class FakeAuth {
 }
 
 function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 async function setUp() {

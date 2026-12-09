@@ -36,7 +36,9 @@ function status(overrides: Partial<DehumidifierStatus> = {}): DehumidifierStatus
 }
 
 function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 interface SentWrite {

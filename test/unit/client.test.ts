@@ -187,7 +187,7 @@ describe('AprilAireClient', () => {
 
   it('fails a settings write whose sign-in outlasts its deadline', async () => {
     const auth: TokenProvider = {
-      getIdToken: () => new Promise<string>(() => undefined),
+      getIdToken: () => new Promise<string>(() => {}),
       invalidate: () => undefined,
     };
     const client = new AprilAireClient(auth, {
