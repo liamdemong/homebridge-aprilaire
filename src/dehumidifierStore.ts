@@ -112,7 +112,7 @@ function changes(before: ShownState, after: ShownState): Partial<ShownState> {
   const changed: Partial<ShownState> = {};
   for (const key of Object.keys(after) as Array<keyof ShownState>) {
     if (after[key] !== undefined && after[key] !== before[key]) {
-      (changed as Record<string, unknown>)[key] = after[key];
+      Object.assign(changed, { [key]: after[key] });
     }
   }
   return changed;
@@ -319,7 +319,7 @@ export class DehumidifierStore {
         this.pending.delete(field);
         continue;
       }
-      (settings as Record<PendingField, unknown>)[field] = write.value;
+      Object.assign(settings, { [field]: write.value });
     }
     this.settings = settings;
     if (this.pending.size === 0) {

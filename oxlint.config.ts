@@ -24,7 +24,6 @@ export default defineConfig({
     'quality/no-chained-type-assertions': 'off',
     'quality/no-known-value-widening': 'off',
     'quality/no-object-parameters': 'off',
-    'quality/no-unsafe-dictionary-type': 'off',
     'typescript/no-unsafe-type-assertion': 'off',
   },
   overrides: [
@@ -48,6 +47,14 @@ export default defineConfig({
       files: ['src/aprilaire/client.ts'],
       rules: {
         'quality/no-unknown-returns': 'off',
+      },
+    },
+    {
+      // Untrusted JSON is a Record<string, unknown> until parse.ts has checked it; test payloads
+      // stay loose so tests can send malformed ones.
+      files: ['src/aprilaire/parse.ts', 'test/**/*.ts'],
+      rules: {
+        'quality/no-unsafe-dictionary-type': 'off',
       },
     },
   ],
