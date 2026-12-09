@@ -9,15 +9,6 @@ export default defineConfig({
     // Carried over from the ESLint config.
     'typescript/dot-notation': 'error',
     'no-use-before-define': ['error', { classes: false, enums: false }],
-    'no-unused-vars': [
-      'error',
-      {
-        args: 'none',
-        caughtErrors: 'none',
-        fix: { imports: 'safe-fix', variables: 'off' },
-        varsIgnorePattern: '^_',
-      },
-    ],
   },
   overrides: [
     {
