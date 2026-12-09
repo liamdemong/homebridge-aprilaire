@@ -173,7 +173,8 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
    * live updates and polling.
    */
   async discoverDevices(): Promise<void> {
-    if (!this.client || this.stopped) {
+    const client = this.client;
+    if (!client || this.stopped) {
       return;
     }
     if (this.discovering) {
@@ -185,7 +186,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     this.cancelScheduledDiscovery();
 
     try {
-      const hierarchy = await this.client.getHierarchy();
+      const hierarchy = await client.getHierarchy();
       if (this.stopped) {
         return;
       }
@@ -198,8 +199,9 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
         present.add(uuid);
         const handler = this.handlers.get(uuid);
         if (handler) {
-          if (handler.updateDevice(device)) {
-            this.api.updatePlatformAccessories([this.accessories.get(uuid)!]);
+          const accessory = this.accessories.get(uuid);
+          if (handler.updateDevice(device) && accessory) {
+            this.api.updatePlatformAccessories([accessory]);
           }
           continue;
         }
@@ -207,7 +209,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
           continue;
         }
         try {
-          const reading = await this.readDevice(device.deviceId);
+          const reading = await this.readDevice(client, device.deviceId);
           if (this.stopped) {
             return;
           }
@@ -221,7 +223,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
             }
             continue;
           }
-          this.setUpDehumidifier(uuid, device, reading);
+          this.setUpDehumidifier(client, uuid, device, reading);
         } catch (error) {
           if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
             throw error;
@@ -307,8 +309,10 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   }
 
   /** Resolves to `undefined` for devices that are not dehumidifiers. Model information is optional. */
-  private async readDevice(deviceId: string): Promise<DeviceReading | undefined> {
-    const client = this.client!;
+  private async readDevice(
+    client: PlatformClient,
+    deviceId: string,
+  ): Promise<DeviceReading | undefined> {
     const settings = await client.getDehumidifierSettings(deviceId);
     if (settings === undefined) {
       return undefined;
@@ -326,12 +330,17 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     return { settings, status, info };
   }
 
-  private setUpDehumidifier(uuid: string, device: DeviceRef, reading: DeviceReading): void {
+  private setUpDehumidifier(
+    client: PlatformClient,
+    uuid: string,
+    device: DeviceRef,
+    reading: DeviceReading,
+  ): void {
     const existing = this.accessories.get(uuid);
     const accessory = existing ?? new this.api.platformAccessory(dehumidifierName(device), uuid);
     this.handlers.set(
       uuid,
-      new AprilAireDehumidifierAccessory(this, accessory, this.client!, device, reading),
+      new AprilAireDehumidifierAccessory(this, accessory, client, device, reading),
     );
     if (existing) {
       this.log.info('Restoring AprilAire dehumidifier from cache:', existing.displayName);

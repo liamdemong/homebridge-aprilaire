@@ -145,8 +145,10 @@ export class AprilAireDehumidifierAccessory {
       isLive: () => this.freshness.live,
     });
 
-    this.accessory
-      .getService(Service.AccessoryInformation)!
+    const information =
+      this.accessory.getService(Service.AccessoryInformation) ||
+      this.accessory.addService(Service.AccessoryInformation);
+    information
       .setCharacteristic(Characteristic.Manufacturer, 'AprilAire')
       .setCharacteristic(Characteristic.Model, this.device.model || 'Dehumidifier')
       .setCharacteristic(Characteristic.SerialNumber, this.device.deviceId)
