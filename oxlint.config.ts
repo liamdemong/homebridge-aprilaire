@@ -19,9 +19,6 @@ export default defineConfig({
         varsIgnorePattern: '^_',
       },
     ],
-
-    // Temporarily off while migrating to @cloudflare/oxlint-config.
-    'typescript/no-unsafe-type-assertion': 'off',
   },
   overrides: [
     {
@@ -55,11 +52,12 @@ export default defineConfig({
       },
     },
     {
-      // Test doubles stand in for Homebridge, HAP and Cognito types they only partly implement, so
-      // they are cast through unknown.
+      // Test doubles stand in for Homebridge, HAP, Cognito and fetch types they only partly
+      // implement, so they are cast to them, often through unknown.
       files: ['test/**/*.ts'],
       rules: {
         'quality/no-chained-type-assertions': 'off',
+        'typescript/no-unsafe-type-assertion': 'off',
       },
     },
   ],

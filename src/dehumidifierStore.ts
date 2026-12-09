@@ -110,6 +110,7 @@ function merge<T extends { asOf: string }>(
 /** The fields of `after` that differ from `before`, new values only. */
 function changes(before: ShownState, after: ShownState): Partial<ShownState> {
   const changed: Partial<ShownState> = {};
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `after` is a ShownState this module built, so its keys are ShownState's.
   for (const key of Object.keys(after) as Array<keyof ShownState>) {
     if (after[key] !== undefined && after[key] !== before[key]) {
       Object.assign(changed, { [key]: after[key] });
@@ -188,7 +189,7 @@ export class DehumidifierStore {
       case 'settings':
         return this.update(
           merge(this.reported, update.asOf, update.settings),
-          Object.keys(update.settings) as Array<PendingField>,
+          PENDING_FIELDS.filter((field) => field in update.settings),
           undefined,
         );
       case 'status':
@@ -218,6 +219,7 @@ export class DehumidifierStore {
     this.pending.set(field, write);
     this.settings = { ...this.settings, [field]: value };
 
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- K ties field to value, but TypeScript cannot see that through the union.
     const send = async () => this.options.send({ field, value } as SettingsWrite);
     const earlier = this.sending.get(field);
     const run = earlier ? earlier.then(send) : send();

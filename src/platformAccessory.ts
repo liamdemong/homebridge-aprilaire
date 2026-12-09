@@ -38,6 +38,21 @@ export interface DehumidifierContext {
   firmwareRev: string;
 }
 
+/** What an earlier run cached. It can come from any plugin version, so each field is checked before use. */
+interface CachedContext {
+  displayName?: unknown;
+  model?: unknown;
+  firmwareRev?: unknown;
+}
+
+function readCachedContext(device: unknown): CachedContext {
+  return typeof device === 'object' && device !== null ? device : {};
+}
+
+function cachedText(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
 /** A full read of one device during discovery. Model information is optional. */
 export interface DeviceReading extends DehumidifierSnapshot {
   info?: DeviceInfo;
@@ -59,6 +74,7 @@ export function dehumidifierName(device: DeviceRef): string {
 }
 
 function sameCapabilities(a: Capabilities, b: Capabilities): boolean {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `a` is a Capabilities built from the unit's reports, so its keys are Capabilities'.
   return (Object.keys(a) as Array<keyof Capabilities>).every((key) => a[key] === b[key]);
 }
 
@@ -125,14 +141,14 @@ export class AprilAireDehumidifierAccessory {
   ) {
     const { Characteristic, Service } = host;
     this.log = host.log;
-    const cached = accessory.context.device as Partial<DehumidifierContext> | undefined;
+    const cached = readCachedContext(accessory.context.device);
     this.device = {
       deviceId: device.deviceId,
       locationId: device.locationId,
-      displayName: cached?.displayName ?? dehumidifierName(device),
+      displayName: cachedText(cached.displayName) ?? dehumidifierName(device),
       access: device.access,
-      model: reading.info?.model || cached?.model || '',
-      firmwareRev: reading.info?.firmwareRev || cached?.firmwareRev || '',
+      model: reading.info?.model || cachedText(cached.model) || '',
+      firmwareRev: reading.info?.firmwareRev || cachedText(cached.firmwareRev) || '',
     };
     accessory.context.device = this.device;
     this.freshness = host.freshness(this.device.locationId);

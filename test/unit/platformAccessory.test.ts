@@ -118,6 +118,22 @@ describe('AprilAireDehumidifierAccessory', () => {
     assert.equal(info.getCharacteristic(Characteristic.SerialNumber).value, 'dehum-001');
   });
 
+  it('ignores cached names that are not text', () => {
+    const host = createAccessoryHost();
+    const accessory = createPlatformAccessory('Basement Dehumidifier', 'dehum-001');
+    accessory.context.device = { displayName: 42, model: { name: 'E100W' }, firmwareRev: null };
+    handlers.push(
+      new AprilAireDehumidifierAccessory(host.platform, accessory, new FakeClient(), device(), {
+        settings: settings(),
+        status: status(),
+      }),
+    );
+
+    assert.equal(accessory.context.device.displayName, 'Basement Dehumidifier');
+    assert.equal(accessory.context.device.model, '');
+    assert.equal(accessory.context.device.firmwareRev, '');
+  });
+
   it('turns the unit off and keeps the new state until the unit reports back', async () => {
     const { client, entries, handler, service } = setUp();
     const active = service.getCharacteristic(Characteristic.Active);
