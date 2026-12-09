@@ -228,14 +228,14 @@ export function parseSocketFrame(text: string): SocketFrame {
     if (data.message === 'Subscribed') {
       return { kind: 'subscribed' };
     }
-    data = [data];
   }
-  if (!Array.isArray(data)) {
+  const items = isObject(data) ? [data] : data;
+  if (!Array.isArray(items)) {
     return { kind: 'invalid' };
   }
   return {
     kind: 'updates',
-    updates: data
+    updates: items
       .map(parseSocketUpdate)
       .filter((update): update is SocketUpdate => update !== undefined),
   };

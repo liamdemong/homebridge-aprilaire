@@ -69,6 +69,13 @@ export interface AprilAireClientOptions {
   writeTimeoutMs?: number;
 }
 
+/** A type alias, not an interface, so it stays assignable to fetch's HeadersInit. */
+type RequestHeaders = {
+  Accept: string;
+  Authorization: string;
+  'Content-Type'?: string;
+};
+
 interface RequestOptions {
   body?: unknown;
   maxAttempts: number;
@@ -174,7 +181,7 @@ export class AprilAireClient {
         ? tokenPromise
         : withTimeout(tokenPromise, Math.max(0, remainingMs()), `${method} ${path} sign-in`));
 
-      const headers: Record<string, string> = {
+      const headers: RequestHeaders = {
         Accept: 'application/json',
         Authorization: `Bearer ${token}`,
       };
