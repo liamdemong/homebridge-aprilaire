@@ -127,6 +127,9 @@ export class FakeLiveUpdates implements LiveUpdates {
   }
 }
 
+/** The events `WebSocketLike` listeners receive; `open` carries none. */
+type SocketEvent = { data: unknown } | { code: number; reason: string } | { message?: unknown };
+
 /** A WebSocket the test drives by hand: `open()`, `receive()`, and `serverClose()` play the server's part. */
 export class FakeWebSocket implements WebSocketLike {
   readonly sent: Array<unknown> = [];
@@ -157,7 +160,7 @@ export class FakeWebSocket implements WebSocketLike {
     this.emit('close', { code, reason });
   }
 
-  private emit(type: string, event: object): void {
+  private emit(type: string, event: SocketEvent): void {
     for (const listener of this.listeners.get(type) ?? []) {
       listener(event as never);
     }
