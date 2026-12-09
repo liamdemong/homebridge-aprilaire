@@ -174,15 +174,18 @@ export class AprilAireClient {
         ? tokenPromise
         : withTimeout(tokenPromise, Math.max(0, remainingMs()), `${method} ${path} sign-in`));
 
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
       let response: Response;
       try {
         response = await this.fetch(url, {
           method,
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${token}`,
-            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          },
+          headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(0, Math.min(this.timeoutMs, remainingMs()))),
         });

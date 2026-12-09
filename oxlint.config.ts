@@ -22,7 +22,6 @@ export default defineConfig({
 
     // Temporarily off while migrating to @cloudflare/oxlint-config.
     'quality/no-chained-type-assertions': 'off',
-    'quality/no-conditional-empty-object-spread': 'off',
     'quality/no-known-value-widening': 'off',
     'quality/no-object-parameters': 'off',
     'quality/no-unknown-returns': 'off',
