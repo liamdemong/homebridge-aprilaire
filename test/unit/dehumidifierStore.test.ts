@@ -50,7 +50,7 @@ interface SentWrite {
 
 /** A store whose writes reach a cloud the test answers by hand, one write at a time. */
 function setUp() {
-  const clock = { now: 1_000 };
+  const clock = { now: 1000 };
   const sent: Array<SentWrite> = [];
   const live = { value: false };
   let reads = 0;
@@ -312,7 +312,7 @@ describe('DehumidifierStore', () => {
 
       mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
       assert.equal(reads(), 1);
-      mock.timers.tick(5_000);
+      mock.timers.tick(5000);
       assert.equal(reads(), 2);
     });
 
@@ -332,7 +332,7 @@ describe('DehumidifierStore', () => {
         asOf: T9,
         settings: { humiditySetpoint: 52 },
       });
-      mock.timers.tick(5_000);
+      mock.timers.tick(5000);
       assert.equal(reads(), 1, 'an update without the mode does not confirm the mode write');
 
       const again = store.write('mode', 'on');
@@ -438,15 +438,15 @@ describe('DehumidifierStore', () => {
 
   it('counts reads and push updates as fresh data, but not writes or offline events', () => {
     const { clock, store } = setUp();
-    assert.equal(store.lastUpdated, 1_000);
+    assert.equal(store.lastUpdated, 1000);
 
-    clock.now = 2_000;
+    clock.now = 2000;
     void store.write('mode', 'off');
     store.applyUpdate({ type: 'offline', deviceId: 'dehum-001', occurred: T5 });
-    assert.equal(store.lastUpdated, 1_000);
+    assert.equal(store.lastUpdated, 1000);
 
     store.applySnapshot({ settings: settings(), status: status() });
-    assert.equal(store.lastUpdated, 2_000);
+    assert.equal(store.lastUpdated, 2000);
   });
 
   it('merges push updates into only the fields they carry', () => {

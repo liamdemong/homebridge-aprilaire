@@ -39,7 +39,7 @@ const REDISCOVER_INCOMPLETE_MS = 5 * 60_000;
  */
 const CONFIRM_REMOVAL_MS = 5 * 60_000;
 /** A device change can send several refresh events at once; read the hierarchy once after they settle. */
-const REFRESH_EVENT_DELAY_MS = 5_000;
+const REFRESH_EVENT_DELAY_MS = 5000;
 
 export interface AprilAireConfig extends PlatformConfig {
   username?: string;

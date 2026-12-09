@@ -441,7 +441,7 @@ describe('AprilAireDehumidifierAccessory', () => {
     await active.handleSetRequest(Characteristic.Active.INACTIVE);
     mock.timers.tick(PENDING_WRITE_TIMEOUT_MS - 1);
     assert.deepEqual(client.reads, [], 'live updates get until the deadline to confirm it');
-    mock.timers.tick(5_000);
+    mock.timers.tick(5000);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(client.reads, ['dehum-001']);
     assert.equal(active.value, Characteristic.Active.INACTIVE);

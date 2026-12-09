@@ -315,7 +315,7 @@ describe('AprilAirePlatform', () => {
     client.hierarchyGate = undefined;
     assert.equal(client.hierarchyReads, 1);
 
-    mock.timers.tick(5_000);
+    mock.timers.tick(5000);
     await settle();
     assert.equal(client.hierarchyReads, 2);
   });
@@ -498,7 +498,7 @@ describe('AprilAirePlatform', () => {
     client.settings.set('dehum-003', client.settings.get('dehum-001'));
 
     sockets[0].listener.onUpdates([{ type: 'refresh' }, { type: 'refresh' }]);
-    mock.timers.tick(5_000);
+    mock.timers.tick(5000);
     await settle();
 
     assert.deepEqual(

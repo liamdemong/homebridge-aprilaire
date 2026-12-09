@@ -7,7 +7,7 @@ import { SOCKET_URL, type SocketUpdate } from './types.js';
 const PING_INTERVAL_MS = 290_000;
 const PONG_TIMEOUT_MS = 10_000;
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
-const RECONNECT_MIN_MS = 1_000;
+const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 5 * 60_000;
 /** Backoff resets only after a connection has stayed up this long, so a server that accepts then drops is not hammered. */
 const STABLE_CONNECTION_MS = 60_000;
@@ -274,7 +274,7 @@ export class LocationSocket {
       );
     }
 
-    const delayMs = this.reconnectDelayMs + Math.random() * 1_000;
+    const delayMs = this.reconnectDelayMs + Math.random() * 1000;
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, RECONNECT_MAX_MS);
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => void this.connect(), delayMs);

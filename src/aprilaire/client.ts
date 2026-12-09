@@ -26,7 +26,7 @@ export interface TokenProvider {
 }
 
 const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
-const MIN_RATE_LIMIT_RETRY_MS = 1_000;
+const MIN_RATE_LIMIT_RETRY_MS = 1000;
 const MAX_RATE_LIMIT_RETRY_MS = 5 * 60_000;
 
 /** How long to wait after HTTP 429. Honors Retry-After, otherwise 60 seconds, and never longer than 5 minutes. */
@@ -101,8 +101,8 @@ export class AprilAireClient {
     this.baseUrl = options.baseUrl ?? DEVICE_API_BASE;
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.maxAttempts = options.maxAttempts ?? 3;
-    this.retryDelayMs = options.retryDelayMs ?? 1_000;
-    this.writeTimeoutMs = options.writeTimeoutMs ?? 8_000;
+    this.retryDelayMs = options.retryDelayMs ?? 1000;
+    this.writeTimeoutMs = options.writeTimeoutMs ?? 8000;
   }
 
   /** How long until requests are allowed again after HTTP 429; 0 when they are allowed now. */

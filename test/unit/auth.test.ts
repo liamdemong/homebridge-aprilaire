@@ -49,7 +49,7 @@ describe('CognitoAuth', () => {
 
   it('shares one sign-in between concurrent requests and reuses the token', async () => {
     const auth = new ScriptedAuth('you@example.com', 'secret', createLog().log, {
-      timeoutMs: 1_000,
+      timeoutMs: 1000,
     });
     auth.signIns = [session('jwt-1')];
 

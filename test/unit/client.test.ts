@@ -174,14 +174,14 @@ describe('AprilAireClient', () => {
   it('fails a settings write that outlasts its deadline', async () => {
     const { client } = setUp(['hang'], { writeTimeoutMs: 20 });
     // AbortSignal.timeout does not keep Node running; Homebridge always does, so the test must too.
-    const keepAlive = setTimeout(() => undefined, 5_000);
+    const keepAlive = setTimeout(() => undefined, 5000);
     const started = Date.now();
     try {
       await assert.rejects(client.setHumiditySetpoint('dehum-001', 45), AprilAireRequestError);
     } finally {
       clearTimeout(keepAlive);
     }
-    assert.ok(Date.now() - started < 1_000);
+    assert.ok(Date.now() - started < 1000);
   });
 
   it('fails a settings write whose sign-in outlasts its deadline', async () => {
@@ -260,7 +260,7 @@ describe('AprilAireClient', () => {
       [undefined, 60_000],
       ['soon', 60_000],
       ['30', 30_000],
-      ['0', 1_000],
+      ['0', 1000],
       ['9999', 5 * 60_000],
     ];
     for (const [retryAfter, cooldownMs] of cases) {

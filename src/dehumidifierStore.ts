@@ -30,9 +30,9 @@ export type SettingsWrite = {
 /** How long a written value is shown without the unit confirming it. */
 export const PENDING_WRITE_TIMEOUT_MS = 30_000;
 /** Without live updates, read once soon after a write and once after the deadline. */
-const CONFIRM_DELAYS_MS = [6_000, PENDING_WRITE_TIMEOUT_MS + 1_000];
+const CONFIRM_DELAYS_MS = [6000, PENDING_WRITE_TIMEOUT_MS + 1000];
 /** With live updates the unit's own report confirms a write, so only read if it has not arrived by the deadline. */
-const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1_000];
+const LIVE_CONFIRM_DELAYS_MS = [PENDING_WRITE_TIMEOUT_MS + 1000];
 
 /** What HomeKit shows for the dehumidifier, in plain terms. Unconfirmed HomeKit writes are already applied. */
 export interface ShownState {
