@@ -108,8 +108,8 @@ export class LocationSocket {
     let ws: WebSocketLike;
     try {
       ws = this.connectSocket(this.url);
-    } catch (err) {
-      this.disconnected(errorMessage(err));
+    } catch (error) {
+      this.disconnected(errorMessage(error));
       return;
     }
     this.ws = ws;
@@ -149,15 +149,15 @@ export class LocationSocket {
   private async currentToken(): Promise<string | undefined> {
     try {
       return await this.auth.getIdToken();
-    } catch (err) {
-      if (err instanceof AprilAireAuthError) {
+    } catch (error) {
+      if (error instanceof AprilAireAuthError) {
         this.stop();
       } else if (!this.stopped) {
         const ws = this.ws;
         if (ws) {
-          this.drop(ws, errorMessage(err));
+          this.drop(ws, errorMessage(error));
         } else {
-          this.disconnected(errorMessage(err));
+          this.disconnected(errorMessage(error));
         }
       }
       return undefined;

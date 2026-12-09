@@ -222,12 +222,14 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
             continue;
           }
           this.setUpDehumidifier(uuid, device, reading);
-        } catch (err) {
-          if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
-            throw err;
+        } catch (error) {
+          if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
+            throw error;
           }
           complete = false;
-          this.log.warn(`Could not read AprilAire device ${device.deviceId}: ${errorMessage(err)}`);
+          this.log.warn(
+            `Could not read AprilAire device ${device.deviceId}: ${errorMessage(error)}`,
+          );
         }
       }
 
@@ -247,17 +249,17 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
         new Map(hierarchy.devices.map((device) => [device.locationId, device.locationName])),
       );
       this.startPolling();
-    } catch (err) {
-      if (err instanceof AprilAireAuthError) {
+    } catch (error) {
+      if (error instanceof AprilAireAuthError) {
         // The cloud has already reported it, which stopped the platform.
-      } else if (err instanceof AprilAireRateLimitError) {
-        this.scheduleDiscovery(err.retryAfterMs);
+      } else if (error instanceof AprilAireRateLimitError) {
+        this.scheduleDiscovery(error.retryAfterMs);
       } else {
         const delayMs = Math.min(
           RETRY_DISCOVERY_MS * 2 ** this.discoveryFailures,
           RETRY_DISCOVERY_MAX_MS,
         );
-        const message = `Could not reach AprilAire: ${errorMessage(err)}. Retrying in ${Math.round(delayMs / 1000)} seconds.`;
+        const message = `Could not reach AprilAire: ${errorMessage(error)}. Retrying in ${Math.round(delayMs / 1000)} seconds.`;
         if (++this.discoveryFailures === 1) {
           this.log.warn(message);
         } else {
@@ -313,11 +315,11 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     }
     const [status, info] = await Promise.all([
       client.getDehumidifierStatus(deviceId),
-      client.getDeviceInfo(deviceId).catch((err) => {
-        if (err instanceof AprilAireRateLimitError) {
-          throw err;
+      client.getDeviceInfo(deviceId).catch((error) => {
+        if (error instanceof AprilAireRateLimitError) {
+          throw error;
         }
-        this.log.debug(`Could not read model information for ${deviceId}: ${errorMessage(err)}`);
+        this.log.debug(`Could not read model information for ${deviceId}: ${errorMessage(error)}`);
         return undefined;
       }),
     ]);

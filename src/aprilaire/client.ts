@@ -186,15 +186,15 @@ export class AprilAireClient {
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(0, Math.min(this.timeoutMs, remainingMs()))),
         });
-      } catch (err) {
+      } catch (error) {
         if (attempt < maxAttempts) {
           await sleep(this.retryDelayMs * attempt);
           continue;
         }
         throw new AprilAireRequestError(
-          `${method} ${path} failed after ${attempt} ${attempt === 1 ? 'attempt' : 'attempts'}: ${errorMessage(err)}`,
+          `${method} ${path} failed after ${attempt} ${attempt === 1 ? 'attempt' : 'attempts'}: ${errorMessage(error)}`,
           undefined,
-          { cause: err },
+          { cause: error },
         );
       }
 
@@ -248,11 +248,11 @@ export class AprilAireClient {
       }
       try {
         return JSON.parse(text);
-      } catch (err) {
+      } catch (error) {
         throw new AprilAireRequestError(
           `${method} ${path} returned a response that is not JSON`,
           response.status,
-          { cause: err },
+          { cause: error },
         );
       }
     }

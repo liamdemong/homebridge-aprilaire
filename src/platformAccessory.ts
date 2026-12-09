@@ -239,19 +239,19 @@ export class AprilAireDehumidifierAccessory {
         this.pollFailing = false;
         this.log.info(`${this.device.displayName}: reconnected to AprilAire`);
       }
-    } catch (err) {
-      if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
+    } catch (error) {
+      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
         // The cloud layer reports these itself, and refuses requests until they are resolved.
-        this.log.debug(`${this.device.displayName}: skipped a read: ${errorMessage(err)}`);
+        this.log.debug(`${this.device.displayName}: skipped a read: ${errorMessage(error)}`);
         return;
       }
       if (!this.pollFailing) {
         this.pollFailing = true;
         this.log.warn(
-          `${this.device.displayName}: could not read state from AprilAire: ${errorMessage(err)}`,
+          `${this.device.displayName}: could not read state from AprilAire: ${errorMessage(error)}`,
         );
       } else {
-        this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(err)}`);
+        this.log.debug(`${this.device.displayName}: poll failed again: ${errorMessage(error)}`);
       }
       this.pushCharacteristics();
     }
@@ -516,10 +516,10 @@ export class AprilAireDehumidifierAccessory {
     this.pushCharacteristics();
     try {
       await accepted;
-    } catch (err) {
+    } catch (error) {
       this.pushCharacteristics();
-      const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(err)}`;
-      if (err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError) {
+      const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(error)}`;
+      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
         // The cloud layer already reported these, once.
         this.log.debug(message);
       } else {

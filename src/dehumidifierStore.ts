@@ -234,9 +234,9 @@ export class DehumidifierStore {
 
     return run.then(
       () => this.scheduleConfirm(),
-      (err: unknown) => {
+      (error: unknown) => {
         this.fail(field, write);
-        throw err;
+        throw error;
       },
     );
   }
