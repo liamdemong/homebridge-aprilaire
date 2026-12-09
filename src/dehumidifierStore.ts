@@ -5,7 +5,8 @@ import type {
   DehumidifierStatusUpdate,
   DeviceUpdate,
 } from './aprilaire/types.js';
-import { activity, type Activity, currentHumidity, targetHumidity } from './dehumidifierState.js';
+import { activity, currentHumidity, targetHumidity } from './dehumidifierState.js';
+import type { Activity } from './dehumidifierState.js';
 
 export interface DehumidifierSnapshot {
   settings: DehumidifierSettings;

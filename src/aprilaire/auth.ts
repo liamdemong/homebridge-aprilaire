@@ -1,9 +1,5 @@
-import {
-  AuthenticationDetails,
-  CognitoUser,
-  CognitoUserPool,
-  type CognitoUserSession,
-} from 'amazon-cognito-identity-js';
+import { AuthenticationDetails, CognitoUser, CognitoUserPool } from 'amazon-cognito-identity-js';
+import type { CognitoUserSession } from 'amazon-cognito-identity-js';
 
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, AprilAireRequestError, errorMessage } from './errors.js';

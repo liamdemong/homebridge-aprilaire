@@ -9,21 +9,17 @@ import type {
 
 import type { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
-import {
-  HUMIDITY_SETPOINT_MAX,
-  HUMIDITY_SETPOINT_MIN,
-  type DeviceInfo,
-  type DeviceRef,
-  type DeviceUpdate,
-} from './aprilaire/types.js';
-import { capabilities, reported, type Capabilities, type Reported } from './dehumidifierState.js';
-import {
-  DehumidifierStore,
-  type DehumidifierSnapshot,
-  type FieldValues,
-  type PendingField,
-  type ShownState,
-  type StateChange,
+import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './aprilaire/types.js';
+import type { DeviceInfo, DeviceRef, DeviceUpdate } from './aprilaire/types.js';
+import { capabilities, reported } from './dehumidifierState.js';
+import type { Capabilities, Reported } from './dehumidifierState.js';
+import { DehumidifierStore } from './dehumidifierStore.js';
+import type {
+  DehumidifierSnapshot,
+  FieldValues,
+  PendingField,
+  ShownState,
+  StateChange,
 } from './dehumidifierStore.js';
 import type { LocationFreshness } from './locationFreshness.js';
 

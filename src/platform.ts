@@ -11,16 +11,16 @@ import type {
 import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
 import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
-import { LocationSocket, type LocationSocketListener } from './aprilaire/socket.js';
+import { LocationSocket } from './aprilaire/socket.js';
+import type { LocationSocketListener } from './aprilaire/socket.js';
 import type { DeviceRef, SocketUpdate } from './aprilaire/types.js';
 import { LocationFreshness } from './locationFreshness.js';
 import {
-  type AccessoryHost,
   AprilAireDehumidifierAccessory,
   dehumidifierName,
-  type DeviceReading,
   markAccessoryUnavailable,
 } from './platformAccessory.js';
+import type { AccessoryHost, DeviceReading } from './platformAccessory.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
 /** How often devices are polled while their location's live updates are disconnected. */

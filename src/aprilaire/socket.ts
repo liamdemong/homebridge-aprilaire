@@ -1,7 +1,8 @@
 import type { TokenProvider } from './client.js';
 import { AprilAireAuthError, errorMessage } from './errors.js';
 import { parseSocketFrame } from './parse.js';
-import { SOCKET_URL, type SocketUpdate } from './types.js';
+import { SOCKET_URL } from './types.js';
+import type { SocketUpdate } from './types.js';
 
 /** The server closes sockets that send nothing for 10 minutes. */
 const PING_INTERVAL_MS = 290_000;

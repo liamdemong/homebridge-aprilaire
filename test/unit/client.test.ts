@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 
-import { AprilAireClient, type TokenProvider } from '../../src/aprilaire/client.js';
+import { AprilAireClient } from '../../src/aprilaire/client.js';
+import type { TokenProvider } from '../../src/aprilaire/client.js';
 import { AprilAireRateLimitError, AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import { createLog } from './fakeHomebridge.js';
 import { settingsPayload, statusPayload } from './fixtures.js';

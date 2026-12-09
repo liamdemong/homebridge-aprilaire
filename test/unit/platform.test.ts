@@ -8,7 +8,8 @@ import {
   AprilAireRateLimitError,
   AprilAireRequestError,
 } from '../../src/aprilaire/errors.js';
-import { AprilAirePlatform, type AprilAireConfig } from '../../src/platform.js';
+import { AprilAirePlatform } from '../../src/platform.js';
+import type { AprilAireConfig } from '../../src/platform.js';
 import {
   createApi,
   createLog,

@@ -3,11 +3,8 @@ import { afterEach, describe, it, mock } from 'node:test';
 
 import { AprilAireRequestError } from '../../src/aprilaire/errors.js';
 import type { DehumidifierSettings, DehumidifierStatus } from '../../src/aprilaire/types.js';
-import {
-  DehumidifierStore,
-  PENDING_WRITE_TIMEOUT_MS,
-  type SettingsWrite,
-} from '../../src/dehumidifierStore.js';
+import { DehumidifierStore, PENDING_WRITE_TIMEOUT_MS } from '../../src/dehumidifierStore.js';
+import type { SettingsWrite } from '../../src/dehumidifierStore.js';
 
 const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';

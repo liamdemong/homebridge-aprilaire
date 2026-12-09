@@ -8,15 +8,13 @@ import {
   parseDeviceInfo,
   parseHierarchy,
 } from './parse.js';
-import {
-  DEVICE_API_BASE,
-  HUMIDITY_SETPOINT_MAX,
-  HUMIDITY_SETPOINT_MIN,
-  type DehumidifierSettings,
-  type DehumidifierSettingsPatch,
-  type DehumidifierStatus,
-  type DeviceInfo,
-  type Hierarchy,
+import { DEVICE_API_BASE, HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './types.js';
+import type {
+  DehumidifierSettings,
+  DehumidifierSettingsPatch,
+  DehumidifierStatus,
+  DeviceInfo,
+  Hierarchy,
 } from './types.js';
 
 export interface TokenProvider {
