@@ -21,7 +21,6 @@ export default defineConfig({
     ],
 
     // Temporarily off while migrating to @cloudflare/oxlint-config.
-    'quality/no-chained-type-assertions': 'off',
     'typescript/no-unsafe-type-assertion': 'off',
   },
   overrides: [
@@ -53,6 +52,14 @@ export default defineConfig({
       files: ['src/aprilaire/parse.ts', 'test/**/*.ts'],
       rules: {
         'quality/no-unsafe-dictionary-type': 'off',
+      },
+    },
+    {
+      // Test doubles stand in for Homebridge, HAP and Cognito types they only partly implement, so
+      // they are cast through unknown.
+      files: ['test/**/*.ts'],
+      rules: {
+        'quality/no-chained-type-assertions': 'off',
       },
     },
   ],
