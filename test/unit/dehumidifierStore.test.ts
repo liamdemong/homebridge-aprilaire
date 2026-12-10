@@ -8,6 +8,7 @@ import type { SettingsWrite } from '../../src/dehumidifierStore.js';
 
 const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';
+const T7 = '2026-03-24T00:00:07.000Z';
 const T9 = '2026-03-24T00:00:09.000Z';
 
 const stores: Array<DehumidifierStore> = [];
@@ -201,6 +202,36 @@ describe('DehumidifierStore', () => {
       assert.equal(store.shown.target, 52);
       assert.deepEqual(reportSetpoint(store, T9, 52).unapplied, []);
       assert.equal(store.shown.target, 52);
+    });
+
+    it('does not take a report of an earlier write with the same value as confirming the latest one', () => {
+      const { clock, store } = setUp();
+      void store.write('humiditySetpoint', 45);
+      void store.write('humiditySetpoint', 50);
+      void store.write('humiditySetpoint', 45);
+
+      // The unit applies each write in turn; a report of 45 could be the first write or the last.
+      for (const [asOf, value] of [
+        [T5, 45],
+        [T7, 50],
+        [T9, 45],
+      ] as const) {
+        const change = reportSetpoint(store, asOf, value);
+        assert.deepEqual(change.unapplied, []);
+        assert.deepEqual(change.observed, {});
+        assert.equal(store.shown.target, 45);
+      }
+
+      clock.now += PENDING_WRITE_TIMEOUT_MS;
+      const change = store.applySnapshot({
+        settings: settings({ asOf: T9, humiditySetpoint: 45 }),
+        status: status(),
+      });
+      assert.deepEqual(change.unapplied, []);
+      assert.equal(store.shown.target, 45);
+      // Nothing is pending any more, so a later report is shown as is.
+      reportSetpoint(store, '2026-03-24T00:00:40.000Z', 47);
+      assert.equal(store.shown.target, 47);
     });
   });
 

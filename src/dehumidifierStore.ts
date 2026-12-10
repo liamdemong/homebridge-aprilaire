@@ -298,7 +298,9 @@ export class DehumidifierStore {
    * Only fields in `observed` can refute a write: a push update that changes one field says nothing about the other.
    *
    * The unit applies writes in turn, so until the deadline a report of a replaced write does not refute the latest one.
-   * Likewise, after a change back to an earlier value, the old report that already shows it does not confirm it.
+   * Likewise, a report showing the latest write's value confirms it only if no replaced write could explain it: after
+   * a change back to an earlier value the old report does not confirm it, and after writes such as 45, 50, 45 a report
+   * of 45 may be the first write. Such a write is confirmed by the read at its deadline instead.
    */
   private reconcile(observed: ReadonlyArray<PendingField>): Array<PendingField> {
     const now = this.now();
@@ -311,7 +313,9 @@ export class DehumidifierStore {
       const newer = observed.includes(field) && isNewer(this.reported.asOf, write.baseAsOf);
       const confirmed =
         reported === write.value &&
-        (newer || expired || replaced.every((value) => value === write.value));
+        (expired ||
+          replaced.every((value) => value === write.value) ||
+          (newer && !replaced.includes(write.value)));
       const refuted = expired || (newer && !replaced.some((value) => value === reported));
       if (confirmed || refuted) {
         if (!confirmed) {
