@@ -43,7 +43,8 @@ function asNumber(value: unknown): number | undefined {
 
 /**
  * Throws when the response has no `locations` list. An unrecognized response must not read as an empty account,
- * because the platform removes accessories that are no longer on the account.
+ * because the platform removes accessories that are no longer on the account. Missing rooms or devices still parse
+ * as empty, so the platform also removes nothing when the list is empty.
  */
 export function parseHierarchy(data: unknown): Hierarchy {
   const locations = asObject(data).locations;

@@ -10,6 +10,7 @@ const T1 = '2026-03-24T00:00:01.000Z';
 const T5 = '2026-03-24T00:00:05.000Z';
 const T7 = '2026-03-24T00:00:07.000Z';
 const T9 = '2026-03-24T00:00:09.000Z';
+const T40 = '2026-03-24T00:00:40.000Z';
 
 const stores: Array<DehumidifierStore> = [];
 
@@ -230,7 +231,7 @@ describe('DehumidifierStore', () => {
       assert.deepEqual(change.unapplied, []);
       assert.equal(store.shown.target, 45);
       // Nothing is pending any more, so a later report is shown as is.
-      reportSetpoint(store, '2026-03-24T00:00:40.000Z', 47);
+      reportSetpoint(store, T40, 47);
       assert.equal(store.shown.target, 47);
     });
   });

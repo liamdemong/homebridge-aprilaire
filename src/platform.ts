@@ -215,15 +215,11 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
           }
           if (reading === undefined) {
             if (this.accessories.has(uuid)) {
-              // It was a dehumidifier before: keep it and read it again later, as for a failed read.
-              complete = false;
-              this.log.warn(
-                `AprilAire device ${device.deviceId} no longer reports dehumidifier settings. It will show No Response until it does.`,
-              );
-            } else {
-              this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
-              this.otherDevices.add(device.deviceId);
+              // It was a dehumidifier before: keep it and read it again later, as for any failed read.
+              throw new Error('it no longer reports dehumidifier settings');
             }
+            this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
+            this.otherDevices.add(device.deviceId);
             continue;
           }
           this.setUpDehumidifier(client, uuid, device, reading);
@@ -239,12 +235,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
       }
 
       this.discoveryFailures = 0;
-      if (hierarchy.devices.length === 0 && this.accessories.size > 0) {
-        // An unrecognized response parses as an empty list, which must not remove every accessory.
-        this.log.warn(
-          'AprilAire listed no devices, so no accessories were removed. If you removed your dehumidifier from the account, remove its accessory in Homebridge.',
-        );
-      } else if (complete) {
+      if (complete) {
         const confirmInMs = this.removeMissingAccessories(present);
         if (confirmInMs !== undefined) {
           this.scheduleDiscovery(confirmInMs);
@@ -361,10 +352,19 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
   }
 
   /**
-   * Removes accessories whose device has been missing from the account for `CONFIRM_REMOVAL_MS`.
-   * Returns how long until the next one is due, if any are still waiting.
+   * Removes accessories whose device has been missing from the account for `CONFIRM_REMOVAL_MS`, but none when the
+   * list is empty. Returns how long until the next one is due, if any are still waiting.
    */
   private removeMissingAccessories(present: Set<string>): number | undefined {
+    if (present.size === 0) {
+      // An unrecognized response parses as an empty list, which must not remove every accessory.
+      if (this.accessories.size > 0) {
+        this.log.warn(
+          'AprilAire listed no devices, so no accessories were removed. If you removed your dehumidifier from the account, remove its accessory in Homebridge.',
+        );
+      }
+      return undefined;
+    }
     const now = Date.now();
     let nextDueMs: number | undefined;
     for (const uuid of this.missingSince.keys()) {

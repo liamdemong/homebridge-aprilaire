@@ -128,25 +128,6 @@ describe('AprilAirePlatform', () => {
     );
   });
 
-  it('keeps accessories when the account briefly comes back empty', async () => {
-    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
-    const client = new FakeClient();
-    const { platform, unregistered } = setUp(client);
-    await platform.discoverDevices();
-
-    const devices = client.hierarchy.devices;
-    client.hierarchy = { devices: [] };
-    mock.timers.tick(10_000);
-    await platform.discoverDevices();
-    assert.deepEqual(unregistered, []);
-
-    client.hierarchy = { devices };
-    mock.timers.tick(5 * 60_000);
-    await settle();
-    assert.deepEqual(unregistered, []);
-    assert.equal(platform.accessories.size, 2);
-  });
-
   it('never removes accessories while the device list stays empty', async () => {
     mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
     const client = new FakeClient();
@@ -164,7 +145,7 @@ describe('AprilAirePlatform', () => {
     assert.ok(entries.some((e) => e.level === 'warn' && e.message.includes('listed no devices')));
   });
 
-  it('warns about a cached accessory that no longer reads as a dehumidifier and holds removals', async () => {
+  it('keeps a listed device that no longer reads as a dehumidifier, and holds removals until it answers', async () => {
     mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
     const client = new FakeClient();
     client.settings.set('dehum-002', undefined);
@@ -191,68 +172,24 @@ describe('AprilAirePlatform', () => {
     }
     assert.equal(unregistered.length, 0);
 
+    // It is read again every few minutes, so it comes back once it answers.
     client.settings.set('dehum-002', client.settings.get('dehum-001'));
     mock.timers.tick(5 * 60_000);
     await settle();
     assert.equal(unregistered.length, 0);
+    assert.equal(
+      await cached
+        .getService(Service.HumidifierDehumidifier)!
+        .getCharacteristic(Characteristic.Active)
+        .handleGetRequest(),
+      Characteristic.Active.ACTIVE,
+    );
+
     mock.timers.tick(5 * 60_000);
     await settle();
     assert.deepEqual(
       unregistered.map((a) => a.displayName),
       ['Gone Dehumidifier'],
-    );
-  });
-
-  it('keeps a cached accessory that reads as not a dehumidifier once', async () => {
-    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
-    const client = new FakeClient();
-    client.settings.set('dehum-002', undefined);
-    const { platform, unregistered } = setUp(client);
-    const cached = createPlatformAccessory('Crawlspace Dehumidifier', 'dehum-002');
-    cached.context.device = { deviceId: 'dehum-002', displayName: 'Crawlspace Dehumidifier' };
-    platform.configureAccessory(cached);
-
-    await platform.discoverDevices();
-    assert.deepEqual(unregistered, []);
-
-    client.settings.set('dehum-002', client.settings.get('dehum-001'));
-    mock.timers.tick(5 * 60_000);
-    await settle();
-    assert.deepEqual(unregistered, []);
-    assert.equal(
-      await cached
-        .getService(Service.HumidifierDehumidifier)!
-        .getCharacteristic(Characteristic.Active)
-        .handleGetRequest(),
-      Characteristic.Active.ACTIVE,
-    );
-  });
-
-  it('never removes a listed device, and keeps reading it until it answers', async () => {
-    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
-    const client = new FakeClient();
-    client.settings.set('dehum-002', undefined);
-    const { platform, unregistered } = setUp(client);
-    const cached = createPlatformAccessory('Crawlspace Dehumidifier', 'dehum-002');
-    cached.context.device = { deviceId: 'dehum-002', displayName: 'Crawlspace Dehumidifier' };
-    platform.configureAccessory(cached);
-
-    await platform.discoverDevices();
-    for (let i = 0; i < 3; i++) {
-      mock.timers.tick(5 * 60_000);
-      await settle();
-    }
-    assert.deepEqual(unregistered, []);
-
-    client.settings.set('dehum-002', client.settings.get('dehum-001'));
-    mock.timers.tick(5 * 60_000);
-    await settle();
-    assert.equal(
-      await cached
-        .getService(Service.HumidifierDehumidifier)!
-        .getCharacteristic(Characteristic.Active)
-        .handleGetRequest(),
-      Characteristic.Active.ACTIVE,
     );
   });
 

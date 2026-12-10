@@ -295,12 +295,10 @@ export class DehumidifierStore {
 
   /**
    * Recomputes the shown settings from the reported ones and the pending writes; returns the writes found unapplied.
-   * Only fields in `observed` can refute a write: a push update that changes one field says nothing about the other.
+   * Only fields in `observed` can decide a write: a push update that changes one field says nothing about the other.
    *
-   * The unit applies writes in turn, so until the deadline a report of a replaced write does not refute the latest one.
-   * Likewise, a report showing the latest write's value confirms it only if no replaced write could explain it: after
-   * a change back to an earlier value the old report does not confirm it, and after writes such as 45, 50, 45 a report
-   * of 45 may be the first write. Such a write is confirmed by the read at its deadline instead.
+   * The unit applies writes to a field in turn, so a report that a replaced write could explain, such as 45 after
+   * writes of 45, 50, 45, decides nothing before the deadline.
    */
   private reconcile(observed: ReadonlyArray<PendingField>): Array<PendingField> {
     const now = this.now();
@@ -309,16 +307,16 @@ export class DehumidifierStore {
     for (const [field, write] of this.pending) {
       const reported = this.reported[field];
       const replaced = replacedValues(write);
-      const expired = now >= write.deadline;
-      const newer = observed.includes(field) && isNewer(this.reported.asOf, write.baseAsOf);
-      const confirmed =
-        reported === write.value &&
-        (expired ||
-          replaced.every((value) => value === write.value) ||
-          (newer && !replaced.includes(write.value)));
-      const refuted = expired || (newer && !replaced.some((value) => value === reported));
-      if (confirmed || refuted) {
-        if (!confirmed) {
+      // A newer report decides the write only if no write it replaced could explain it.
+      const decisive =
+        now >= write.deadline ||
+        (observed.includes(field) &&
+          isNewer(this.reported.asOf, write.baseAsOf) &&
+          !replaced.some((value) => value === reported));
+      // The unit already shows the value, and no write still to come can move it away.
+      const reached = reported === write.value && replaced.every((value) => value === write.value);
+      if (decisive || reached) {
+        if (reported !== write.value) {
           unapplied.push(field);
         }
         write.settled = true;
