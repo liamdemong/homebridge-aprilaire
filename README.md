@@ -66,3 +66,7 @@ You can also add this to the `platforms` section of `config.json`:
 ## Credits
 
 The API routes and payload shapes come from the reverse-engineering work in [pyaprilaire-cloud](https://github.com/rborkow/pyaprilaire-cloud) and [ha-aprilaire-cloud](https://github.com/billda/ha-aprilaire-cloud).
+
+## Disclaimer
+
+AprilAire is a trademark of Research Products Corporation. This unofficial project is not affiliated with or endorsed by AprilAire or Research Products Corporation.
