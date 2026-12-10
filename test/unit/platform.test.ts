@@ -147,6 +147,62 @@ describe('AprilAirePlatform', () => {
     assert.equal(platform.accessories.size, 2);
   });
 
+  it('never removes accessories while the device list stays empty', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    const client = new FakeClient();
+    const { entries, platform, unregistered } = setUp(client);
+    await platform.discoverDevices();
+
+    // An unrecognized response parses as an empty list, so it must not read as an emptied account.
+    client.hierarchy = { devices: [] };
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(5 * 60_000);
+      await platform.discoverDevices();
+    }
+    assert.deepEqual(unregistered, []);
+    assert.equal(platform.accessories.size, 2);
+    assert.ok(entries.some((e) => e.level === 'warn' && e.message.includes('listed no devices')));
+  });
+
+  it('warns about a cached accessory that no longer reads as a dehumidifier and holds removals', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    const client = new FakeClient();
+    client.settings.set('dehum-002', undefined);
+    const { entries, platform, unregistered } = setUp(client);
+    const cached = createPlatformAccessory('Crawlspace Dehumidifier', 'dehum-002');
+    cached.context.device = { deviceId: 'dehum-002', displayName: 'Crawlspace Dehumidifier' };
+    const gone = createPlatformAccessory('Gone Dehumidifier', 'dehum-gone');
+    gone.context.device = { deviceId: 'dehum-gone', displayName: 'Gone Dehumidifier' };
+    platform.configureAccessory(cached);
+    platform.configureAccessory(gone);
+
+    await platform.discoverDevices();
+    assert.ok(
+      entries.some(
+        (e) =>
+          e.level === 'warn' && e.message.includes('dehum-002') && e.message.includes('settings'),
+      ),
+    );
+
+    // While a listed device cannot be read, the device list is not trusted to remove others.
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(5 * 60_000);
+      await settle();
+    }
+    assert.equal(unregistered.length, 0);
+
+    client.settings.set('dehum-002', client.settings.get('dehum-001'));
+    mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.equal(unregistered.length, 0);
+    mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.deepEqual(
+      unregistered.map((a) => a.displayName),
+      ['Gone Dehumidifier'],
+    );
+  });
+
   it('keeps a cached accessory that reads as not a dehumidifier once', async () => {
     mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
     const client = new FakeClient();

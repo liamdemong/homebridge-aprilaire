@@ -214,11 +214,14 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
             return;
           }
           if (reading === undefined) {
-            this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
             if (this.accessories.has(uuid)) {
-              // It was a dehumidifier before, so read it again later.
-              this.scheduleDiscovery(REDISCOVER_INCOMPLETE_MS);
+              // It was a dehumidifier before: keep it and read it again later, as for a failed read.
+              complete = false;
+              this.log.warn(
+                `AprilAire device ${device.deviceId} no longer reports dehumidifier settings. It will show No Response until it does.`,
+              );
             } else {
+              this.log.debug(`Skipping device ${device.deviceId}: it is not a dehumidifier`);
               this.otherDevices.add(device.deviceId);
             }
             continue;
@@ -236,7 +239,12 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
       }
 
       this.discoveryFailures = 0;
-      if (complete) {
+      if (hierarchy.devices.length === 0 && this.accessories.size > 0) {
+        // An unrecognized response parses as an empty list, which must not remove every accessory.
+        this.log.warn(
+          'AprilAire listed no devices, so no accessories were removed. If you removed your dehumidifier from the account, remove its accessory in Homebridge.',
+        );
+      } else if (complete) {
         const confirmInMs = this.removeMissingAccessories(present);
         if (confirmInMs !== undefined) {
           this.scheduleDiscovery(confirmInMs);
