@@ -8,7 +8,7 @@ import type {
 } from 'homebridge';
 
 import type { AprilAireClient } from './aprilaire/client.js';
-import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
+import { errorMessage, isReportedByCloud } from './aprilaire/errors.js';
 import { HUMIDITY_SETPOINT_MAX, HUMIDITY_SETPOINT_MIN } from './aprilaire/types.js';
 import type { DeviceInfo, DeviceRef, DeviceUpdate } from './aprilaire/types.js';
 import { capabilities, reported } from './dehumidifierState.js';
@@ -258,8 +258,7 @@ export class AprilAireDehumidifierAccessory {
         this.log.info(`${this.device.displayName}: reconnected to AprilAire`);
       }
     } catch (error) {
-      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
-        // The cloud layer reports these itself, and refuses requests until they are resolved.
+      if (isReportedByCloud(error)) {
         this.log.debug(`${this.device.displayName}: skipped a read: ${errorMessage(error)}`);
         return;
       }
@@ -537,8 +536,7 @@ export class AprilAireDehumidifierAccessory {
     } catch (error) {
       this.pushCharacteristics();
       const message = `${this.device.displayName}: could not change ${field}: ${errorMessage(error)}`;
-      if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
-        // The cloud layer already reported these, once.
+      if (isReportedByCloud(error)) {
         this.log.debug(message);
       } else {
         this.log.error(message);

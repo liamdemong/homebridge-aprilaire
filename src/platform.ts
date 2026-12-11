@@ -10,7 +10,12 @@ import type {
 
 import { CognitoAuth } from './aprilaire/auth.js';
 import { AprilAireClient } from './aprilaire/client.js';
-import { AprilAireAuthError, AprilAireRateLimitError, errorMessage } from './aprilaire/errors.js';
+import {
+  AprilAireAuthError,
+  AprilAireRateLimitError,
+  errorMessage,
+  isReportedByCloud,
+} from './aprilaire/errors.js';
 import { LocationSocket } from './aprilaire/socket.js';
 import type { LocationSocketListener } from './aprilaire/socket.js';
 import type { DeviceRef, SocketUpdate } from './aprilaire/types.js';
@@ -224,7 +229,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
           }
           this.setUpDehumidifier(client, uuid, device, reading);
         } catch (error) {
-          if (error instanceof AprilAireAuthError || error instanceof AprilAireRateLimitError) {
+          if (isReportedByCloud(error)) {
             throw error;
           }
           complete = false;
@@ -319,7 +324,7 @@ export class AprilAirePlatform implements DynamicPlatformPlugin, AccessoryHost {
     const [status, info] = await Promise.all([
       client.getDehumidifierStatus(deviceId),
       client.getDeviceInfo(deviceId).catch((error: unknown) => {
-        if (error instanceof AprilAireRateLimitError) {
+        if (isReportedByCloud(error)) {
           throw error;
         }
         this.log.debug(`Could not read model information for ${deviceId}: ${errorMessage(error)}`);

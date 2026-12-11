@@ -38,3 +38,13 @@ export class AprilAireRateLimitError extends AprilAireRequestError {
     super(message, 429, options);
   }
 }
+
+/**
+ * Whether the failure is account-wide and the cloud layer has already reported it: rejected credentials or a rate limit.
+ * The cloud refuses every request until it is resolved, so callers should not log it again or retry it right away.
+ */
+export function isReportedByCloud(
+  err: unknown,
+): err is AprilAireAuthError | AprilAireRateLimitError {
+  return err instanceof AprilAireAuthError || err instanceof AprilAireRateLimitError;
+}
